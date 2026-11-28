@@ -7,7 +7,7 @@ with this directory's `conduit.toml`.
 
 ## Provenance
 
-- **Source / image:** `matrixconduit/matrix-conduit:v0.10.15`
+- **Source / image:** `matrixconduit/matrix-conduit:v0.10.17`
   (https://gitlab.com/famedly/conduit), pulled through Google's Docker Hub
   mirror (`mirror.gcr.io`) and pinned by index digest, the one Docker Hub
   serves — the one

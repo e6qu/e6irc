@@ -17,13 +17,51 @@ database="e6irc-image-test-pg-$suffix"
 server="e6irc-image-test-$suffix"
 # The same digest ci.yml pins its PostgreSQL service to, from Amazon's copy of
 # Docker's official images rather than rate-limited Docker Hub.
-postgres_image="${E6IRC_TEST_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873}"
+postgres_image="${E6IRC_TEST_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71}"
+
+if ! docker image inspect "$postgres_image" >/dev/null 2>&1; then
+  python3 - "$postgres_image" <<'PY'
+import re
+import subprocess
+import sys
+import time
+
+image = sys.argv[1]
+for delay in (3, 6, 12, 0):
+    pull = subprocess.Popen(
+        ["docker", "pull", image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    )
+    try:
+        output, _ = pull.communicate(timeout=50)
+    except subprocess.TimeoutExpired:
+        pull.terminate()
+        try:
+            output, _ = pull.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pull.kill()
+            output, _ = pull.communicate()
+        print(output, end="", file=sys.stderr)
+        sys.exit(f"PostgreSQL test image pull exceeded 50 seconds: {image}")
+    print(output, end="", file=sys.stderr, flush=True)
+    if pull.returncode == 0:
+        break
+    if not delay or not re.search(r"toomanyrequests|too many requests|rate exceeded", output, re.I):
+        sys.exit(pull.returncode)
+    print(f"PostgreSQL registry rate limit; retrying in {delay}s", file=sys.stderr, flush=True)
+    time.sleep(delay)
+PY
+fi
 
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    echo "--- $server log" >&2
-    docker logs "$server" >&2 2>&1 || true
+    for started in "$database" "$server"; do
+      if docker container inspect "$started" >/dev/null 2>&1; then
+        echo "--- $started log" >&2
+        docker logs "$started" >&2 2>&1 || true
+      fi
+    done
   fi
   docker rm --force "$server" "$database" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
@@ -32,7 +70,7 @@ cleanup() {
 trap cleanup EXIT
 
 docker network create "$network" >/dev/null
-docker run --detach --name "$database" --network "$network" \
+docker run --detach --pull never --name "$database" --network "$network" \
   --env POSTGRES_PASSWORD=image-test --env POSTGRES_DB=e6irc \
   "$postgres_image" >/dev/null
 deadline=$((SECONDS + 60))
