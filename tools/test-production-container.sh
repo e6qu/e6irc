@@ -20,37 +20,7 @@ server="e6irc-image-test-$suffix"
 postgres_image="${E6IRC_TEST_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71}"
 
 if ! docker image inspect "$postgres_image" >/dev/null 2>&1; then
-  python3 - "$postgres_image" <<'PY'
-import re
-import subprocess
-import sys
-import time
-
-image = sys.argv[1]
-for delay in (3, 6, 12, 0):
-    pull = subprocess.Popen(
-        ["docker", "pull", image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, errors="replace",
-    )
-    try:
-        output, _ = pull.communicate(timeout=50)
-    except subprocess.TimeoutExpired:
-        pull.terminate()
-        try:
-            output, _ = pull.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            pull.kill()
-            output, _ = pull.communicate()
-        print(output, end="", file=sys.stderr)
-        sys.exit(f"PostgreSQL test image pull exceeded 50 seconds: {image}")
-    print(output, end="", file=sys.stderr, flush=True)
-    if pull.returncode == 0:
-        break
-    if not delay or not re.search(r"toomanyrequests|too many requests|rate exceeded", output, re.I):
-        sys.exit(pull.returncode)
-    print(f"PostgreSQL registry rate limit; retrying in {delay}s", file=sys.stderr, flush=True)
-    time.sleep(delay)
-PY
+  python3 "$(dirname "$0")/retry-image-registry.py" --timeout 120 docker pull "$postgres_image"
 fi
 
 cleanup() {

@@ -384,7 +384,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build --build-arg E6IRC_BUILD_REVISION="${{ github.sha }}" --tag e6irc:ci .
+      - run: python3 tools/retry-image-registry.py --timeout 660 docker build --build-arg E6IRC_BUILD_REVISION="${{ github.sha }}" --tag e6irc:ci .
       - name: Verify the fully baked web client
         run: |
           container_id="$(docker create e6irc:ci)"
