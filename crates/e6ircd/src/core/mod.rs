@@ -73,7 +73,7 @@ impl CoreShardCount {
     }
 
     fn shard_for(self, conn: ConnId) -> CoreShardId {
-        CoreShardId((conn.0 as usize) % self.0.get())
+        CoreShardId((conn.0 as usize) % self.0)
     }
 
     pub fn session_owner(self, conn: ConnId) -> SessionOwner {
@@ -92,7 +92,7 @@ impl CoreShardCount {
         let hash = name.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         });
-        CoreShardId((hash as usize) % self.0.get())
+        CoreShardId((hash as usize) % self.0)
     }
 }
 
@@ -587,7 +587,7 @@ impl CoreScheduler {
     pub(crate) fn try_step(&mut self) -> Option<ScheduledInput> {
         for _ in 0..self.count.0.get() {
             let shard = self.next;
-            self.next = CoreShardId((self.next.0 + 1) % self.count.0.get());
+            self.next = CoreShardId((self.next.0 + 1) % self.count.0);
             if let Some(Envelope {
                 seq,
                 payload: input,
