@@ -5,6 +5,10 @@ use e6ircd::config::{
     BootstrapConfig, Config, DatabaseConfig, HttpConfig, ListenerConfig, SecretsConfig,
 };
 use e6ircd::net;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -11506,7 +11510,9 @@ async fn changes_that_mint_lasting_access_need_a_recent_sign_in() {
 
 /// Serve discovery and a generated public verification key so flow-state
 /// tests can start a login. The fixture never issues authorization codes.
-async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::SocketAddr {
+async fn discovery_only_identity_provider(
+    token_endpoint: bool,
+) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .expect("test provider signing key");
     let coordinates = key
@@ -11534,17 +11540,20 @@ async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::Soc
         .await
         .expect("identity provider");
     let addr = listener.local_addr().expect("identity provider address");
+    let exchanges = Arc::new(AtomicUsize::new(0));
+    let observed = exchanges.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
             let keys = keys.clone();
+            let observed = observed.clone();
             tokio::spawn(async move {
                 let mut head = vec![0u8; 4096];
                 let read = stream.read(&mut head).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&head[..read]).to_string();
-                let body = if head.starts_with("GET /.well-known/openid-configuration ") {
+                let (status, body) = if head.starts_with("GET /.well-known/openid-configuration ") {
                     let mut document = serde_json::json!({
                         "issuer": format!("http://{addr}"),
                         "authorization_endpoint": format!("http://{addr}/authorize"),
@@ -11556,29 +11565,35 @@ async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::Soc
                     if token_endpoint {
                         document["token_endpoint"] = format!("http://{addr}/token").into();
                     }
-                    document
+                    ("200 OK", document)
                 } else if head.starts_with("GET /jwks ") {
-                    keys
+                    ("200 OK", keys)
+                } else if token_endpoint && head.starts_with("POST /token ") {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    (
+                        "400 Bad Request",
+                        serde_json::json!({ "error": "invalid_grant" }),
+                    )
                 } else {
-                    serde_json::json!({ "error": "invalid_grant" })
-                }
-                .to_string();
+                    ("404 Not Found", serde_json::json!({}))
+                };
+                let body = body.to_string();
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).await.ok();
             });
         }
     });
-    addr
+    (addr, exchanges)
 }
 
 /// A provider that cannot exchange a code cannot complete a login, so the login
 /// is refused where it starts — not by a handler panic when the browser returns.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_without_a_token_endpoint_is_a_bad_gateway() {
-    let provider = discovery_only_identity_provider(false).await;
+    let (provider, _) = discovery_only_identity_provider(false).await;
     let mut config = test_config();
     config.http.as_mut().expect("http").public_url = Some("http://e6irc.example".into());
     config.oidc_providers = vec![e6ircd::config::OidcProviderConfig {
@@ -11649,7 +11664,7 @@ async fn an_oidc_flow_survives_a_restart_and_is_still_answered_once() {
     let key_path = temporary_path("oidc-flow-key");
     std::fs::write(&key_path, secret_key.to_base64()).expect("write test key");
     let _key_file = TemporaryFile(key_path.clone());
-    let provider = discovery_only_identity_provider(true).await;
+    let (provider, exchanges) = discovery_only_identity_provider(true).await;
     let process = || {
         let mut config = test_config();
         config.limits.auth_rate_burst = e6ircd::config::AuthRateBurst::Off;
@@ -11693,7 +11708,8 @@ async fn an_oidc_flow_survives_a_restart_and_is_still_answered_once() {
     let answered = oidc_callback(&format!("code=c&state={state}"), &kept);
     let (status, _, body) = request(first_http, &answered).await;
     assert_eq!(status, 401, "{body}");
-    assert!(body.contains("Code exchange failed"), "{body}");
+    assert!(body.contains("OIDC sign-in failed"), "{body}");
+    assert_eq!(exchanges.load(Ordering::SeqCst), 1);
     // Begun on the first process, answered by the second.
     let (pending, pending_state) =
         begin_oidc_flow(first_http, "/api/v1/auth/oidc/corp/start").await;
@@ -11712,6 +11728,11 @@ async fn an_oidc_flow_survives_a_restart_and_is_still_answered_once() {
     let (status, headers, body) = request(second_http, &answered).await;
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("Login state already used"), "{body}");
+    assert_eq!(
+        exchanges.load(Ordering::SeqCst),
+        1,
+        "replay never reaches the provider"
+    );
     assert!(
         response_header(&headers, "set-cookie").is_some_and(|cookie| cookie.contains("Max-Age=0")),
         "the replayed cookie is cleared: {headers}"
@@ -11724,9 +11745,11 @@ async fn an_oidc_flow_survives_a_restart_and_is_still_answered_once() {
     )
     .await;
     assert_eq!(status, 401, "{body}");
-    assert!(
-        body.contains("Code exchange failed"),
-        "the other process opened the flow and reached the exchange: {body}"
+    assert!(body.contains("OIDC sign-in failed"), "{body}");
+    assert_eq!(
+        exchanges.load(Ordering::SeqCst),
+        2,
+        "the other process opened the pending flow and exchanged the code"
     );
 }
 
@@ -11736,7 +11759,7 @@ async fn an_oidc_flow_survives_a_restart_and_is_still_answered_once() {
 /// finish it, and every callback that proves the binding spends the flow.
 #[tokio::test(flavor = "multi_thread")]
 async fn oidc_login_state_is_sealed_into_the_browser() {
-    let provider = discovery_only_identity_provider(true).await;
+    let (provider, _) = discovery_only_identity_provider(true).await;
     let mut config = test_config();
     // Thousands of starts from one address: what the server holds per flow is
     // the question, so the per-address budget that would refuse all but twenty
