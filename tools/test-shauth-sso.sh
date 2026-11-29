@@ -4,7 +4,7 @@ set -euo pipefail
 
 : "${SHAUTH_SOURCE_DIR:?SHAUTH_SOURCE_DIR must point to the exact Shauth checkout}"
 
-readonly expected_shauth_commit="226ffffb9a046378334098c9bf34cc31776c34d4"
+readonly expected_shauth_commit="daef040da95951c0b2deec49db633675f3079065"
 actual_shauth_commit="$(git -C "$SHAUTH_SOURCE_DIR" rev-parse HEAD)"
 if [[ "$actual_shauth_commit" != "$expected_shauth_commit" ]]; then
   echo "Shauth checkout is $actual_shauth_commit; expected $expected_shauth_commit" >&2
@@ -41,10 +41,11 @@ start_shauth_stack() {
   local attempt=1
   local output
   local status
+  python3 "$root/tools/retry-image-registry.py" --timeout 90 "${compose[@]}" pull postgres
   while (( attempt <= 3 )); do
     output="$temporary/compose-up-$attempt.log"
     status=0
-    "${compose[@]}" up --build --detach >"$output" 2>&1 || status=$?
+    "${compose[@]}" up --build --pull never --detach >"$output" 2>&1 || status=$?
     if (( status == 0 )); then
       cat "$output"
       return 0

@@ -286,7 +286,9 @@ change:
   mirror serves another digest. Release builds and tests pull Docker Hub
   images from Google's mirror. The CI build and test database pull retry
   registry rate limits within separate deadlines. The test pulls its pinned
-  PostgreSQL 18 image before creating containers. The runtime image is
+  PostgreSQL 18 image before creating containers. The Shauth single sign-on
+  test uses a pinned Shauth checkout and pulls its PostgreSQL 18 image with a
+  separate retry budget before building Shauth and Hydra. The runtime image is
   distroless and the daemon states its own
   configuration from the environment (`--config-from-environment`), in memory,
   so the shell entrypoint, its temporary secrets file and its TOML quoting are
