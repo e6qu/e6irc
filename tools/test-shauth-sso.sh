@@ -4,7 +4,7 @@ set -euo pipefail
 
 : "${SHAUTH_SOURCE_DIR:?SHAUTH_SOURCE_DIR must point to the exact Shauth checkout}"
 
-readonly expected_shauth_commit="daef040da95951c0b2deec49db633675f3079065"
+readonly expected_shauth_commit="ac771562be6a4975b289f0c280239807e627f8ca"
 actual_shauth_commit="$(git -C "$SHAUTH_SOURCE_DIR" rev-parse HEAD)"
 if [[ "$actual_shauth_commit" != "$expected_shauth_commit" ]]; then
   echo "Shauth checkout is $actual_shauth_commit; expected $expected_shauth_commit" >&2
