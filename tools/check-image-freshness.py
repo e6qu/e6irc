@@ -2,8 +2,8 @@
 """Every pinned image is current with Docker Hub, past a 24-hour quarantine.
 
 tools/check-image-pins.py makes every pulled image a Docker Hub copy pinned by
-tag and digest: public.ecr.aws/docker/library/NAME for Docker's official
-images, mirror.gcr.io/REPOSITORY for the rest. A digest that never moves rots,
+tag and digest: public.ecr.aws/docker/library/NAME or mirror.gcr.io/REPOSITORY
+for Docker Hub images. A digest that never moves rots,
 so this check compares each pin with Docker Hub, reading Docker Hub's tag API
 and the mirror's manifest:
 

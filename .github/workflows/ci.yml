@@ -31,8 +31,9 @@ on:
 # this date together. None comes from Docker Hub, which limits anonymous pulls
 # per address and which the shared runners exhaust: Docker's official images
 # come from their copy on Amazon's public registry
-# (public.ecr.aws/docker/library), other Docker Hub images from Google's
-# mirror (mirror.gcr.io), each at the index digest Docker Hub serves for the
+# (public.ecr.aws/docker/library) or the Google mirror (mirror.gcr.io).
+# The PostgreSQL services use the Google mirror to avoid ECR throttling
+# during job preparation. Each mirror serves the same index digest for the
 # tag (tools/check-image-pins.py refuses a Docker Hub reference).
 #   postgres:18-alpine, ghcr.io/dexidp/dex:v2.41.1,
 #   mcr.microsoft.com/playwright:v1.61.1-noble,
@@ -166,7 +167,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: e6irc_test
@@ -205,7 +206,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: e6irc_test
@@ -296,7 +297,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: e6irc_test
@@ -551,7 +552,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: irctest
