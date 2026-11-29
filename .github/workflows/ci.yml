@@ -28,13 +28,9 @@ on:
 # (tools/check-image-pins.py requires a digest on every image any tracked file
 # pulls, and one digest per image everywhere); to refresh one, resolve its tag
 # with `docker buildx imagetools inspect IMAGE:TAG` and update the digest and
-# this date together. None comes from Docker Hub, which limits anonymous pulls
-# per address and which the shared runners exhaust: Docker's official images
-# come from their copy on Amazon's public registry
-# (public.ecr.aws/docker/library) or the Google mirror (mirror.gcr.io).
-# The PostgreSQL services use the Google mirror to avoid throttling by
-# Amazon's public registry during job preparation. Each mirror serves the
-# same index digest (tools/check-image-pins.py refuses a Docker Hub reference).
+# this date together. Docker Hub images use the same index digest on Google's
+# mirror (mirror.gcr.io) because Docker Hub and Amazon's public registry
+# throttle the shared CI runners.
 #   postgres:18-alpine, ghcr.io/dexidp/dex:v2.41.1,
 #   mcr.microsoft.com/playwright:v1.61.1-noble,
 #   matrixconduit/matrix-conduit:v0.10.17 resolved 2026-11-29
@@ -462,7 +458,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: e6qu/shauth
-          ref: 226ffffb9a046378334098c9bf34cc31776c34d4
+          ref: ac771562be6a4975b289f0c280239807e627f8ca
           path: .test-deps/shauth
       - run: npm install --global pnpm@11.15.1
       - run: pnpm -C web install --frozen-lockfile

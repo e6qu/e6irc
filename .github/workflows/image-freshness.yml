@@ -1,7 +1,7 @@
 name: Image freshness
 
-# Every pinned image is a Docker Hub copy on public.ecr.aws or mirror.gcr.io
-# (tools/check-image-pins.py). tools/check-image-freshness.py compares each
+# Docker Hub images are pinned on mirror.gcr.io (tools/check-image-pins.py).
+# tools/check-image-freshness.py compares each
 # pin with what Docker Hub serves now, with a 24-hour quarantine, so a stale
 # pin shows up on a pull request and, through the daily run, on main without
 # one. It needs the network, so it is not a tools/gate.sh step.

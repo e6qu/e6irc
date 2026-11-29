@@ -21,12 +21,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SERVER = pathlib.Path(
     os.environ.get("E6IRC_TEST_SERVER_BINARY", ROOT / "target/debug/e6ircd")
 ).resolve()
-# The digest CI pins (tools/check-image-pins.py holds every reference equal),
-# from Amazon's copy of Docker's official images rather than rate-limited
-# Docker Hub.
+# Use the same pinned PostgreSQL image as CI's database services.
 POSTGRES_IMAGE = os.environ.get(
     "E6IRC_TEST_POSTGRES_IMAGE",
-    "public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71",
+    "mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71",
 )
 # Every reserved URL delimiter appears in the password, so a consumer that
 # forgets to percent-decode it (or that splits the URL on the wrong `@`, `:` or

@@ -13,16 +13,13 @@
 # `docker buildx imagetools inspect IMAGE:TAG` and update the digest and the
 # date beside it in the same change.
 #
-# Nothing is pulled from Docker Hub, which limits anonymous pulls per address
-# and which the shared CI runners exhaust: Docker's official images come from
-# their copy on Amazon's public registry (public.ecr.aws/docker/library), and
-# the Dockerfile frontend from Google's Docker Hub mirror (mirror.gcr.io), each
-# at the index digest Docker Hub serves for the tag.
+# Pull Docker Hub images from Google's mirror at the original index digest.
+# Docker Hub and Amazon's public registry throttle the shared CI runners.
 #   docker/dockerfile:1   resolved 2026-11-29
 #   node:24-bookworm-slim resolved 2026-11-29
 #   rust:1.100.0-bookworm  resolved 2026-11-29
 #   gcr.io/distroless/cc-debian13:nonroot published 2026-11-25
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web-build
+FROM mirror.gcr.io/library/node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web-build
 WORKDIR /src/web
 RUN npm install --global pnpm@11.15.1
 COPY web/package.json web/pnpm-lock.yaml ./
@@ -35,7 +32,7 @@ RUN pnpm build
 # first and checked against the compiler the image really carries, and rustup
 # may not fetch another one: a base whose Rust differs from the file fails here
 # instead of downloading the file's release over the digest-pinned one.
-FROM public.ecr.aws/docker/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
+FROM mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
 WORKDIR /src
 ENV RUSTUP_AUTO_INSTALL=0
 COPY rust-toolchain.toml ./

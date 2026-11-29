@@ -32,17 +32,17 @@ def expect(name: str, actual: object, wanted: object) -> None:
 
 found = freshness.pins(
     [
-        ("Dockerfile", f"FROM public.ecr.aws/docker/library/example:1.2.3-bookworm@{PINNED} AS build"),
+        ("Dockerfile", f"FROM mirror.gcr.io/library/example:1.2.3-bookworm@{PINNED} AS build"),
         ("ci.yml", f"driver-opts: image=mirror.gcr.io/someone/tool:v0.4.0@{PINNED}"),
-        ("other.yml", "image: public.ecr.aws/docker/library/example:2-alpine"),
+        ("other.yml", "image: mirror.gcr.io/library/example:2-alpine"),
     ]
 )
 expect(
     "pins name the Docker Hub repository they copy, and skip unpinned references",
     set(found),
     {
-        ("public.ecr.aws/docker/library", "example", "library/example", "1.2.3-bookworm", PINNED),
-        ("mirror.gcr.io", "someone/tool", "someone/tool", "v0.4.0", PINNED),
+        ("library/example", "1.2.3-bookworm", PINNED),
+        ("someone/tool", "v0.4.0", PINNED),
     },
 )
 

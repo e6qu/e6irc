@@ -23,8 +23,8 @@ tag alone, or by another digest than CI, runs an image CI never qualified.
 
 Each reference also names its registry, and that registry is not Docker Hub:
 Docker Hub limits anonymous pulls per address, and the shared CI runners
-exhaust that limit. Docker Hub images use the existing ECR or Google registry mirror at the
-index digest Docker Hub serves for the tag.
+exhaust that limit. Amazon's public registry also throttles shared runners.
+Docker Hub images use Google's mirror at the original index digest.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ FLAGS = frozenset(
 # A first path component that names a registry host; anything else (`postgres`,
 # `matrixconduit/matrix-conduit`) is a Docker Hub repository.
 DOCKER_HUB_HOSTS = frozenset({"docker.io", "index.docker.io", "registry-1.docker.io"})
+AMAZON_DOCKER_HUB_COPY = re.compile(r"\bpublic\.ecr\.aws/docker/library/[a-z0-9._/-]+")
 
 
 def from_docker_hub(name: str) -> bool:
@@ -201,6 +202,10 @@ def check(root: Path) -> tuple[list[str], int]:
 
     named: set[str] = set()
     for path, text in texts.items():
+        for match in AMAZON_DOCKER_HUB_COPY.finditer(text):
+            line_number = text.count("\n", 0, match.start()) + 1
+            where = f"{path.relative_to(root)}:{line_number}"
+            problems.append(f"{where}: {match.group()} uses Amazon's rate-limited Docker Hub copy")
         for number, image in references(path, text):
             where = f"{path.relative_to(root)}:{number}"
             parsed = IMAGE.match(image)
