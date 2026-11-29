@@ -2163,6 +2163,8 @@ try {
   // needed below.
   await page.goto(`${applicationOrigin}/`);
   await page.getByRole("button", { name: "Settings for journey", exact: true }).waitFor();
+  // Wait for the open network's socket before switching to the spare.
+  await page.locator("#status.status-ok").filter({ hasText: /^journey: (open|connected)$/ }).waitFor();
   const removalErrorStart = applicationErrors.length;
   await page.locator("#network-add").click();
   const spareDialog = page.getByRole("dialog", { name: "Add a network" });
@@ -2179,6 +2181,7 @@ try {
   // Adding opens it, so this is also the "remove the network you are reading"
   // path: everything the page holds for it has to go with it.
   assert.match(page.url(), /\?network=spare$/);
+  await page.locator("#status.status-ok").filter({ hasText: /^spare: (open|connected)$/ }).waitFor();
   await page.getByRole("button", { name: "Settings for spare", exact: true }).click();
   const spareSettings = page.getByRole("dialog", { name: "Settings — spare" });
   await spareSettings.getByRole("button", { name: "Remove…", exact: true }).click();
@@ -2193,13 +2196,8 @@ try {
   // Gone from the server too, not just from this page.
   const spareAfter = await context.request.get(`${applicationOrigin}/api/v1/me/networks/spare`);
   assert.equal(spareAfter.status(), 404);
-  // Closing the removed network's socket is the point, and Firefox reports a
-  // connection closed before it finished opening as a page error. Only that
-  // socket is expected noise: everything else this step logged still counts.
   assert.deepEqual(
-    applicationErrors
-      .splice(removalErrorStart)
-      .filter((error) => !(error.includes("ws://") && error.includes("network=spare"))),
+    applicationErrors.splice(removalErrorStart),
     [],
     "removing a network reported an application error",
   );
