@@ -19,7 +19,7 @@ crossterm = { version = "0.29.0", default-features = false, features = [
     "bracketed-paste",
 ] }
 unicode-width = "0.2.2"
-tokio = { version = "1.53.0", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
     "rt",
     "rt-multi-thread",
     "net",
@@ -40,6 +40,6 @@ clap = { version = "4.6.2", default-features = false, features = [
 
 [dev-dependencies]
 # Paused time for the liveness tests: a three-minute window runs in no time.
-tokio = { version = "1.53.0", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
     "test-util",
 ] }

@@ -247,11 +247,8 @@ impl VettingResolver {
     }
 }
 
-impl openidconnect::reqwest::dns::Resolve for VettingResolver {
-    fn resolve(
-        &self,
-        name: openidconnect::reqwest::dns::Name,
-    ) -> openidconnect::reqwest::dns::Resolving {
+impl reqwest::dns::Resolve for VettingResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let policy = self.0;
         Box::pin(async move {
             let host = name.as_str().to_string();
@@ -266,7 +263,7 @@ impl openidconnect::reqwest::dns::Resolve for VettingResolver {
                 )
                 .into());
             }
-            Ok(Box::new(permitted.into_iter()) as openidconnect::reqwest::dns::Addrs)
+            Ok(Box::new(permitted.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }

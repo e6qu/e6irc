@@ -356,7 +356,13 @@ pub async fn serve_ui_socket(
                     // while it reads and flushing it with the next read or
                     // write.
                     Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
-                    Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break UiEnded::ClientGone,
+                    Some(Ok(WsMessage::Close(_))) => {
+                        // Tungstenite queued the close reply while reading.
+                        // The next read flushes it before ending the stream.
+                        drop(tokio::time::timeout(CLOSING_DRAIN, socket.recv()).await);
+                        break UiEnded::ClientGone;
+                    }
+                    Some(Err(_)) | None => break UiEnded::ClientGone,
                 };
                 match inbound.try_push(message) {
                     Ok(_) => {}

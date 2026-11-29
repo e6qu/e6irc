@@ -21,7 +21,7 @@ bytes = { version = "1.12.1", default-features = false }
 # because `connection::bind_listener` makes the IPv6 wildcard dual-stack on
 # every platform, which tokio's `TcpListener::bind` cannot express.
 socket2 = "0.6.5"
-tokio = { version = "1.53.0", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
     "rt",
     "net",
     "io-util",
@@ -31,7 +31,7 @@ tokio = { version = "1.53.0", default-features = false, features = [
     "signal",
     "sync",
 ] }
-rustls = { version = "0.23.45", default-features = false, features = [
+rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
     "tls12",
     "std",
@@ -49,11 +49,11 @@ rustls-pki-types = { version = "1.15.0", default-features = false, features = [
 aws-lc-rs = { version = "1.17.3", default-features = false, features = [
     "aws-lc-sys",
 ] }
-# rustls-webpki 0.103.15 is already in the tree as rustls's certificate
+# rustls-webpki 0.103.17 is already in the tree as rustls's certificate
 # verifier; named here because a core checks that an edge's certificate, which
 # the handshake verified, is issued for the edge its `Hello` names
 # (`core_link::tls::names_edge`), and rustls exposes no name check for a client.
-rustls-webpki = { version = "0.103.15", default-features = false, features = [
+rustls-webpki = { version = "0.103.17", default-features = false, features = [
     "std",
 ] }
 serde = { version = "1.0.228", default-features = false, features = [
@@ -93,7 +93,7 @@ tokio-tungstenite = { version = "0.29.0", default-features = false }
 
 [dev-dependencies]
 # Paused time for the deadline and lingering-close tests.
-tokio = { version = "1.53.0", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
     "test-util",
     "rt-multi-thread",
 ] }

@@ -3,7 +3,14 @@
 
 use super::*;
 
-use openidconnect::reqwest;
+use huskarl::core::{
+    EndpointUrl,
+    error::{Error as TransportError, RetryAdvice},
+    http::{HttpClient, HttpResponse, Idempotency},
+    jwk::PublicJwks,
+    platform::MaybeSendBoxFuture,
+    server_metadata::AuthorizationServerMetadata,
+};
 
 /// How long a discovery document (and the keys that came with it) is served
 /// from the cache. Bounds outbound fetches so an unauthenticated flood of
@@ -98,37 +105,56 @@ impl ProviderHttp {
     }
 }
 
-impl<'c> openidconnect::AsyncHttpClient<'c> for ProviderHttp {
-    type Error = openidconnect::HttpClientError<reqwest::Error>;
-    type Future = std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<openidconnect::HttpResponse, Self::Error>>
-                + Send
-                + Sync
-                + 'c,
-        >,
-    >;
-
-    fn call(&'c self, request: openidconnect::HttpRequest) -> Self::Future {
-        // A URL whose host is an address literal never reaches the resolver:
-        // the connector dials it directly. So the literal is judged here,
-        // before the client sees it. The scheme is judged with it: the key set
-        // and the token endpoint are fetched through here.
-        let refusal = url::Url::parse(&request.uri().to_string())
-            .map_err(|_| "provider URL does not parse".to_string())
-            .and_then(|url| {
-                if let Some(refusal) = self.schemes.refusal("endpoint", &url) {
-                    return Err(refusal);
-                }
-                self.policy
-                    .refusal_for_url(&url)
-                    .map_or(Ok(()), |refusal| Err(refusal.reason().to_string()))
-            });
+impl HttpClient for ProviderHttp {
+    fn execute(
+        &self,
+        request: http::Request<bytes::Bytes>,
+        _: Idempotency,
+    ) -> MaybeSendBoxFuture<'_, Result<HttpResponse, TransportError>> {
         Box::pin(async move {
-            refusal.map_err(openidconnect::HttpClientError::Other)?;
-            self.client.call(request).await
+            // IP literals bypass DNS resolution, so check the full URL before
+            // giving it to reqwest. The resolver covers every hostname lookup.
+            let (parts, body) = request.into_parts();
+            let url = url::Url::parse(&parts.uri.to_string())
+                .map_err(|_| transport_error("provider URL does not parse"))?;
+            if let Some(reason) = self.schemes.refusal("endpoint", &url) {
+                return Err(transport_error(reason));
+            }
+            if let Some(refusal) = self.policy.refusal_for_url(&url) {
+                return Err(transport_error(refusal.reason()));
+            }
+            let mut response = self
+                .client
+                .request(parts.method, url)
+                .headers(parts.headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|error| TransportError::new(RetryAdvice::No, error.without_url()))?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let mut body = bytes::BytesMut::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| TransportError::new(RetryAdvice::No, error.without_url()))?
+            {
+                if body.len() + chunk.len() > 1024 * 1024 {
+                    return Err(transport_error("provider response exceeds one MiB"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(HttpResponse {
+                status,
+                headers,
+                body: body.freeze(),
+            })
         })
     }
+}
+
+fn transport_error(reason: impl Into<String>) -> TransportError {
+    TransportError::new(RetryAdvice::No, std::io::Error::other(reason.into()))
 }
 
 /// The egress policy for `issuer`'s calls under the server's `policy`: see
@@ -172,7 +198,8 @@ async fn provider_policy(
 /// through.
 #[derive(Clone)]
 pub(super) struct ProviderDiscovery {
-    pub(super) metadata: openidconnect::core::CoreProviderMetadata,
+    pub(super) metadata: AuthorizationServerMetadata,
+    pub(super) keys: PublicJwks,
     pub(super) http: ProviderHttp,
 }
 
@@ -227,40 +254,79 @@ fn cached(
 
 async fn fetch(issuer: &str, rules: ProviderRules) -> Result<ProviderDiscovery, String> {
     let http = ProviderHttp::new(provider_policy(issuer, rules.egress).await?, rules.schemes);
-    let issuer = openidconnect::IssuerUrl::new(issuer.to_string()).map_err(|e| e.to_string())?;
-    let metadata = openidconnect::core::CoreProviderMetadata::discover_async(issuer, &http)
+    let metadata = AuthorizationServerMetadata::oidc_fetch()
+        .issuer(issuer)
+        .http_client(&http)
+        .call()
         .await
         .map_err(|error| format!("discovery failed: {}", discovery_error(&error)))?;
     advertised_endpoint_refusal(&metadata, rules.schemes).map_or(Ok(()), Err)?;
-    Ok(ProviderDiscovery { metadata, http })
+    let jwks = metadata
+        .jwks_uri
+        .as_ref()
+        .ok_or("discovery document has no jwks_uri")?;
+    let key_response = http
+        .execute(
+            http::Request::get(jwks.as_uri())
+                .body(bytes::Bytes::new())
+                .map_err(|error| error.to_string())?,
+            Idempotency::Idempotent,
+        )
+        .await
+        .map_err(|error| format!("JWKS fetch failed: {}", discovery_error(&error)))?;
+    if !key_response.status.is_success() {
+        return Err(format!("JWKS fetch returned {}", key_response.status));
+    }
+    #[derive(Deserialize)]
+    struct KeyDocument {
+        keys: Vec<serde_json::Value>,
+    }
+    let document: KeyDocument = serde_json::from_slice(&key_response.body)
+        .map_err(|error| format!("JWKS is invalid: {error}"))?;
+    if document.keys.len() > 100 {
+        return Err("JWKS exceeds 100 keys".into());
+    }
+    let keys = PublicJwks::new(
+        document
+            .keys
+            .into_iter()
+            .filter_map(|key| serde_json::from_value::<huskarl::core::jwk::PublicJwk>(key).ok())
+            .filter(|key| !key.has_private_parameters)
+            .collect(),
+    );
+    if keys.keys.is_empty() {
+        return Err("JWKS has no usable public keys".into());
+    }
+    Ok(ProviderDiscovery {
+        metadata,
+        keys,
+        http,
+    })
 }
 
-/// Why the endpoints a discovery document advertises may not be used under
-/// `schemes`, if they may not. The browser is sent to the authorization
-/// endpoint, so it is judged here, where it is learned; the others are also
-/// judged on every call ([`ProviderHttp`]), but a document that names one
-/// in plaintext is refused whole rather than failing a login halfway.
+/// Check every endpoint that this OIDC relying party might use. The
+/// authorization endpoint is also a browser redirect and never hits ProviderHttp.
 fn advertised_endpoint_refusal(
-    metadata: &openidconnect::core::CoreProviderMetadata,
+    metadata: &AuthorizationServerMetadata,
     schemes: EndpointSchemes,
 ) -> Option<String> {
+    let endpoint_refusal = |(name, endpoint): (&str, Option<&EndpointUrl>)| {
+        endpoint.and_then(|endpoint| {
+            let url = url::Url::parse(&endpoint.to_string()).ok()?;
+            schemes.refusal(name, &url)
+        })
+    };
     [
         (
             "authorization_endpoint",
-            Some(metadata.authorization_endpoint().url()),
+            metadata.authorization_endpoint.as_ref(),
         ),
-        (
-            "token_endpoint",
-            metadata.token_endpoint().map(|url| url.url()),
-        ),
-        ("jwks_uri", Some(metadata.jwks_uri().url())),
-        (
-            "userinfo_endpoint",
-            metadata.userinfo_endpoint().map(|url| url.url()),
-        ),
+        ("token_endpoint", Some(&metadata.token_endpoint)),
+        ("jwks_uri", metadata.jwks_uri.as_ref()),
+        ("userinfo_endpoint", metadata.userinfo_endpoint.as_ref()),
     ]
     .into_iter()
-    .find_map(|(what, url)| url.and_then(|url| schemes.refusal(what, url)))
+    .find_map(endpoint_refusal)
 }
 
 async fn fetch_and_cache(key: DiscoveryKey) -> Result<ProviderDiscovery, String> {
@@ -364,7 +430,6 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_request_to_a_refused_address_is_never_sent() {
-        use openidconnect::AsyncHttpClient;
         let outside = ProviderHttp::new(InternalUpstreams::Refuse, EndpointSchemes::HttpOrHttps);
         let inside = ProviderHttp::new(InternalUpstreams::Allow, EndpointSchemes::HttpOrHttps);
         for (http, url) in [
@@ -373,13 +438,16 @@ pub(super) mod tests {
             (&outside, "http://127.0.0.1:9/token"),
             (&outside, "http://2130706433/token"),
         ] {
-            let request = openidconnect::http::Request::builder()
+            let request = http::Request::builder()
                 .uri(url)
-                .body(Vec::new())
+                .body(bytes::Bytes::new())
                 .expect("request");
-            let error = http.call(request).await.expect_err(url);
+            let error = http
+                .execute(request, Idempotency::Idempotent)
+                .await
+                .expect_err(url);
             assert!(
-                matches!(&error, openidconnect::HttpClientError::Other(reason) if reason.contains("must not")),
+                discovery_error(&error).contains("must not"),
                 "{url}: {error}"
             );
         }
@@ -389,18 +457,16 @@ pub(super) mod tests {
     /// the request is refused before it is sent, whatever the address.
     #[tokio::test]
     async fn a_plaintext_endpoint_is_never_called_when_https_is_required() {
-        use openidconnect::AsyncHttpClient;
         let https_only = ProviderHttp::new(InternalUpstreams::Allow, EndpointSchemes::HttpsOnly);
-        let request = openidconnect::http::Request::builder()
+        let request = http::Request::builder()
             .uri("http://127.0.0.1:9/keys")
-            .body(Vec::new())
+            .body(bytes::Bytes::new())
             .expect("request");
-        let error = https_only.call(request).await.expect_err("plaintext");
-        assert!(
-            matches!(&error, openidconnect::HttpClientError::Other(reason)
-                if reason.contains("must be https")),
-            "{error}"
-        );
+        let error = https_only
+            .execute(request, Idempotency::Idempotent)
+            .await
+            .expect_err("plaintext");
+        assert!(discovery_error(&error).contains("must be https"), "{error}");
     }
 
     /// A discovery document fetched over https that advertises a plaintext
@@ -409,7 +475,7 @@ pub(super) mod tests {
     #[test]
     fn a_document_advertising_a_plaintext_endpoint_is_refused_when_https_is_required() {
         let document = |authorization: &str, token: &str, keys: &str, userinfo: &str| {
-            serde_json::from_value::<openidconnect::core::CoreProviderMetadata>(serde_json::json!({
+            serde_json::from_value::<AuthorizationServerMetadata>(serde_json::json!({
                 "issuer": "https://id.example",
                 "authorization_endpoint": authorization,
                 "token_endpoint": token,
@@ -521,13 +587,11 @@ pub(super) mod tests {
     }
 
     fn key_ids(discovery: &ProviderDiscovery) -> Vec<String> {
-        use openidconnect::JsonWebKey;
         discovery
-            .metadata
-            .jwks()
-            .keys()
+            .keys
+            .keys
             .iter()
-            .filter_map(|key| key.key_id().map(|id| id.as_str().to_string()))
+            .filter_map(|key| key.kid.clone())
             .collect()
     }
 

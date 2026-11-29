@@ -14114,16 +14114,36 @@ async fn account_authority_changes_are_counted_and_announced() {
 #[ignore = "needs PostgreSQL; run with --ignored and E6IRC_TEST_DATABASE_URL"]
 async fn an_oidc_flow_is_spent_once_atomically() {
     let url = support::test_db("an_oidc_flow_is_spent_once_atomically").await;
-    let pool = db::connect_and_migrate(&url).await.expect("connect");
+    db::connect_and_migrate(&url)
+        .await
+        .expect("migrate")
+        .close()
+        .await;
+    const RACERS: usize = 8;
+    let size =
+        db::DatabasePoolSize::new(RACERS.try_into().expect("racer count")).expect("pool size");
+    let pool = db::connect_pool(&url, size, None).await.expect("connect");
+    // Open each connection before the race so it measures conflict handling
+    // at PostgreSQL rather than concurrent connection startup on the host.
+    let mut connections = Vec::with_capacity(RACERS);
+    for _ in 0..RACERS {
+        connections.push(pool.acquire().await.expect("open racer connection"));
+    }
+    drop(connections);
+    let start = std::sync::Arc::new(tokio::sync::Barrier::new(RACERS));
     let expires_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs()
         + 600;
-    let racers: Vec<_> = (0..8)
+    let racers: Vec<_> = (0..RACERS)
         .map(|_| {
             let pool = pool.clone();
-            tokio::spawn(async move { db::spend_oidc_flow(&pool, "state-1", expires_at).await })
+            let start = start.clone();
+            tokio::spawn(async move {
+                start.wait().await;
+                db::spend_oidc_flow(&pool, "state-1", expires_at).await
+            })
         })
         .collect();
     let mut spent = 0;

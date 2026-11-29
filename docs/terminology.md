@@ -196,6 +196,9 @@ logged in to an account, and operators, may message or invite you. `+Z`
 
 ## Authentication, accounts, and single sign-on
 
+**JWS** — JSON Web Signature. It signs a web token and specifies its algorithm
+and verification key identifier.
+
 **SASL** — Simple Authentication and Security Layer: the in-band mechanism a
 client uses to authenticate during the IRC handshake. e6ircd accepts `PLAIN`
 (account + password) and `OAUTHBEARER` (a token). As a client — the bouncer

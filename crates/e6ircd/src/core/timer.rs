@@ -18,13 +18,13 @@ impl<T> TimerWheel<T> {
     pub(crate) fn new(now: MonoMillis, resolution: NonZeroU64, slots: NonZeroUsize) -> Self {
         Self {
             resolution,
-            tick: now.as_millis() / resolution.get(),
+            tick: now.as_millis() / resolution,
             buckets: (0..slots.get()).map(|_| Vec::new()).collect(),
         }
     }
 
     pub(crate) fn schedule(&mut self, deadline: MonoMillis, payload: T) {
-        let tick = deadline.as_millis() / self.resolution.get();
+        let tick = deadline.as_millis() / self.resolution;
         let tick = tick.max(self.tick);
         let slot = tick as usize % self.buckets.len();
         self.buckets[slot].push(Timed { tick, payload });
@@ -32,7 +32,7 @@ impl<T> TimerWheel<T> {
 
     /// Return every timer due at or before `now`.
     pub(crate) fn advance(&mut self, now: MonoMillis) -> Vec<T> {
-        let target = now.as_millis() / self.resolution.get();
+        let target = now.as_millis() / self.resolution;
         let mut due = Vec::new();
         self.drain_current(&mut due);
         if target.saturating_sub(self.tick) >= self.buckets.len() as u64 {

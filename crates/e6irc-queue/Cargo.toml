@@ -15,4 +15,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
 # normal builds. 0.7.2 published 2024-04-23 — satisfies the 24h cooldown.
 [target.'cfg(loom)'.dependencies]
 # `futures` enables loom::future::block_on, which the async-waker model needs.
-loom = { version = "0.7.2", features = ["futures"] }
+loom = { version = "0.7.3", features = ["futures"] }

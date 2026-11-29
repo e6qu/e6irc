@@ -23,9 +23,8 @@ tag alone, or by another digest than CI, runs an image CI never qualified.
 
 Each reference also names its registry, and that registry is not Docker Hub:
 Docker Hub limits anonymous pulls per address, and the shared CI runners
-exhaust that limit. Docker's official images come from their copy at
-public.ecr.aws/docker/library, other Docker Hub images from mirror.gcr.io, at
-the index digest Docker Hub serves for the tag.
+exhaust that limit. Docker Hub images use the existing ECR or Google registry mirror at the
+index digest Docker Hub serves for the tag.
 """
 
 from __future__ import annotations
