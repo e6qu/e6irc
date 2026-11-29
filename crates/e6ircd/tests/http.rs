@@ -11504,10 +11504,32 @@ async fn changes_that_mint_lasting_access_need_a_recent_sign_in() {
     );
 }
 
-/// An identity provider that serves only its discovery document (and an empty
-/// key set). Without `token_endpoint` it is what OpenID Connect Discovery
-/// allows for an implicit-flow-only provider.
+/// Serve discovery and a generated public verification key so flow-state
+/// tests can start a login. The fixture never issues authorization codes.
 async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::SocketAddr {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .expect("test provider signing key");
+    let coordinates = key
+        .public_key_raw()
+        .strip_prefix(&[4])
+        .expect("uncompressed point");
+    assert_eq!(coordinates.len(), 64);
+    let (x, y) = coordinates.split_at(32);
+    let base64url = |part| {
+        e6irc_proto::base64::encode(part)
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_")
+    };
+    let keys = serde_json::json!({ "keys": [{
+        "kid": "flow-state-test",
+        "kty": "EC",
+        "crv": "P-256",
+        "use": "sig",
+        "alg": "ES256",
+        "x": base64url(x),
+        "y": base64url(y)
+    }] });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("identity provider");
@@ -11517,6 +11539,7 @@ async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::Soc
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
+            let keys = keys.clone();
             tokio::spawn(async move {
                 let mut head = vec![0u8; 4096];
                 let read = stream.read(&mut head).await.unwrap_or(0);
@@ -11528,14 +11551,16 @@ async fn discovery_only_identity_provider(token_endpoint: bool) -> std::net::Soc
                         "jwks_uri": format!("http://{addr}/jwks"),
                         "response_types_supported": ["code"],
                         "subject_types_supported": ["public"],
-                        "id_token_signing_alg_values_supported": ["RS256"],
+                        "id_token_signing_alg_values_supported": ["ES256"],
                     });
                     if token_endpoint {
                         document["token_endpoint"] = format!("http://{addr}/token").into();
                     }
                     document
+                } else if head.starts_with("GET /jwks ") {
+                    keys
                 } else {
-                    serde_json::json!({ "keys": [] })
+                    serde_json::json!({ "error": "invalid_grant" })
                 }
                 .to_string();
                 let response = format!(
