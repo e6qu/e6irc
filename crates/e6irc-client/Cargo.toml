@@ -9,8 +9,8 @@ license.workspace = true
 e6irc-proto = { path = "../e6irc-proto" }
 serde = { version = "1.0.228", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0.150", default-features = false, features = ["std"] }
-# tokio 1.53.0 (>24h): shared async connection for CLI and TUI.
-tokio = { version = "1.53.0", default-features = false, features = [
+# tokio 1.54.1 (2026-10-21): shared async connection for CLI and TUI.
+tokio = { version = "1.54.1", default-features = false, features = [
     "rt",
     "net",
     "io-util",
@@ -23,7 +23,7 @@ aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-
 # stringprep 0.1.5 is already in the tree through sqlx; SCRAM requires
 # SASLprep of the account name and password (RFC 5802 §5.1).
 stringprep = { version = "0.1.5", default-features = false }
-rustls = { version = "0.23.45", default-features = false, features = [
+rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
     "tls12",
     "std",
@@ -35,10 +35,10 @@ tokio-rustls = { version = "0.26.4", default-features = false, features = [
 rustls-pki-types = { version = "1.15.0", default-features = false, features = [
     "std",
 ] }
-# webpki-roots 1.0.9 (2026-07-18, >24h; checked against crates.io on
-# 2026-09-20, when it was still the newest release): the Mozilla CA bundle the
+# webpki-roots 1.0.12 (2026-11-10, >24h; checked against crates.io on
+# 2026-11-28): the Mozilla CA bundle the
 # clients verify public IRC and HTTPS servers against.
-webpki-roots = { version = "1.0.9", default-features = false }
+webpki-roots = { version = "1.0.12", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Atomic replacement of a cached bearer token on Windows. Unix rename already
@@ -50,4 +50,4 @@ windows-sys = { version = "0.61.2", default-features = false, features = [
 [dev-dependencies]
 # Paused time for the capability-discovery deadline tests: a scripted server
 # that never answers `CAP LS` must be waited out in virtual seconds.
-tokio = { version = "1.53.0", default-features = false, features = ["test-util"] }
+tokio = { version = "1.54.1", default-features = false, features = ["test-util"] }

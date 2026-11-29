@@ -21,7 +21,7 @@
 #   docker/dockerfile:1   resolved 2026-11-29
 #   node:24-bookworm-slim resolved 2026-11-29
 #   rust:1.100.0-bookworm  resolved 2026-11-29
-#   gcr.io/distroless/cc-debian12:nonroot resolved 2026-09-20
+#   gcr.io/distroless/cc-debian13:nonroot published 2026-11-25
 FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web-build
 WORKDIR /src/web
 RUN npm install --global pnpm@11.15.1
@@ -61,11 +61,11 @@ COPY --from=web-build /src/web/dist ./web/dist
 RUN cargo install cargo-auditable --version 0.7.6 --locked
 RUN cargo auditable build --locked --release -p e6ircd --all-features
 
-# glibc, libgcc and CA certificates, and nothing else: the release binary is
-# dynamically linked against the same Debian 12 glibc the build stage has.
+# The supported Debian 13 runtime supplies glibc, libgcc, OpenSSL and CA roots.
+# Its glibc runs the binary compiled on Debian 12.
 # (`scratch` would need a static musl build, whose allocator costs a threaded
 # server more than the few megabytes it saves.)
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 COPY --from=build /src/target/release/e6ircd /usr/local/bin/e6ircd
 # Numeric, and the one earlier images ran as: a deployment's security context
 # that names the user keeps working, and no passwd entry is needed for it.

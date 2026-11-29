@@ -64,14 +64,7 @@ deny = [
 
 [advisories]
 yanked = "deny"
-ignore = [
-    # RUSTSEC-2023-0071 (Marvin timing attack in `rsa`): pulled by
-    # openidconnect solely for `RS256` ID-token *signature verification*
-    # (public-key ops); e6ircd never performs RSA decryption, so the
-    # decryption-timing sidechannel is not on any exercised path. No
-    # `rsa` release fixes it: the advisory lists no patched version.
-    "RUSTSEC-2023-0071",
-]
+
 
 [sources]
 unknown-registry = "deny"

@@ -1,6 +1,26 @@
 //! OIDC login, linking and back-channel logout.
 
 use super::*;
+use huskarl::{
+    core::{
+        EndpointUrl,
+        client_auth::ClientSecret,
+        crypto::{
+            KeyMatchStrength,
+            verifier::{
+                JwsVerifier, JwsVerifierFactory, JwsVerifierPlatform, KeyMatch, VerifyError,
+            },
+        },
+        error::Error as OidcError,
+        jwk::PublicJwk,
+        platform::MaybeSendBoxFuture,
+        secrets::{ProvidedSecret, SecretString},
+    },
+    grant::authorization_code::{
+        AuthorizationCodeGrant, CompleteInput, PendingState, Prompt, StartInput,
+    },
+};
+use huskarl_crypto_native::asymmetric::verifier::AsymmetricPublicKey;
 
 /// A web-session role the server actually models. The OIDC `role` claim is
 /// free-form text from the provider; only these two values mean anything (they
@@ -33,65 +53,149 @@ impl Role {
 
 // ---- OIDC login ---------------------------------------------------------
 
-/// A relying-party client whose authorization *and* token endpoints are known.
-/// Discovery makes the token endpoint optional; a client built without one can
-/// start a login it can never finish, so that state is refused at construction
-/// rather than `expect()`ed at the code exchange.
-pub(super) type OidcClient = openidconnect::core::CoreClient<
-    openidconnect::EndpointSet,
-    openidconnect::EndpointNotSet,
-    openidconnect::EndpointNotSet,
-    openidconnect::EndpointNotSet,
-    openidconnect::EndpointSet,
-    openidconnect::EndpointMaybeSet,
->;
-
-/// A relying-party client for one provider, built from its discovery
-/// document, with the HTTP client its calls must go through.
-pub(super) struct ProviderClient {
-    pub(super) client: OidcClient,
-    pub(super) http: super::oidc_provider::ProviderHttp,
+/// Reuse the cached provider keys. A signature failure may refresh those
+/// keys once without sending the already-redeemed authorization code again.
+#[derive(Clone)]
+struct ProviderVerifier {
+    rules: super::oidc_provider::ProviderRules,
+    provider: OidcProviderConfig,
+    keys: Vec<PublicJwk>,
 }
 
-/// The client for `provider` from a discovery answer.
-fn client_from_discovery(
+impl std::fmt::Debug for ProviderVerifier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderVerifier")
+            .field("provider", &self.provider.name)
+            .finish()
+    }
+}
+
+impl JwsVerifierFactory for ProviderVerifier {
+    fn build(
+        &self,
+        _: Option<&EndpointUrl>,
+        _: Arc<dyn JwsVerifierPlatform>,
+    ) -> MaybeSendBoxFuture<'static, Result<Arc<dyn JwsVerifier>, OidcError>> {
+        let verifier: Arc<dyn JwsVerifier> = Arc::new(self.clone());
+        Box::pin(async move { Ok(verifier) })
+    }
+}
+
+impl JwsVerifier for ProviderVerifier {
+    fn key_match(&self, _: &KeyMatch<'_>) -> Option<KeyMatchStrength> {
+        // The ID-token validator checks the provider's algorithm allowlist.
+        // A new kid must reach verify so it can trigger the shared refresh.
+        Some(KeyMatchStrength::ByAlgorithm)
+    }
+
+    fn verify<'a>(
+        &'a self,
+        input: &'a [u8],
+        signature: &'a [u8],
+        matching: &'a KeyMatch<'a>,
+    ) -> MaybeSendBoxFuture<'a, Result<(), VerifyError>> {
+        Box::pin(async move {
+            if verify_provider_signature(&self.keys, input, signature, matching).await {
+                return Ok(());
+            }
+            let refreshed = super::oidc_provider::refresh(self.rules, &self.provider)
+                .await
+                .map_err(|_| VerifyError::KeysUnavailable)?;
+            if verify_provider_signature(&refreshed.keys.keys, input, signature, matching).await {
+                return Ok(());
+            }
+            Err(VerifyError::SignatureMismatch)
+        })
+    }
+}
+
+async fn verify_provider_signature(
+    keys: &[PublicJwk],
+    input: &[u8],
+    signature: &[u8],
+    matching: &KeyMatch<'_>,
+) -> bool {
+    let mut verified = false;
+    for key in keys.iter().filter(|key| {
+        matching
+            .kid
+            .is_none_or(|kid| key.kid.as_deref() == Some(kid))
+    }) {
+        if let Ok(verifier) = AsymmetricPublicKey::from_jwk(key.clone())
+            && verifier.verify(input, signature, matching).await.is_ok()
+        {
+            if verified {
+                return false;
+            }
+            verified = true;
+        }
+    }
+    verified
+}
+
+async fn client_from_discovery(
     state: &AppState,
     provider: &OidcProviderConfig,
     discovery: super::oidc_provider::ProviderDiscovery,
-) -> Result<ProviderClient, String> {
-    use openidconnect::{ClientId, ClientSecret, RedirectUrl};
-    let super::oidc_provider::ProviderDiscovery { metadata, http } = discovery;
-    let token_endpoint = metadata
-        .token_endpoint()
-        .cloned()
-        .ok_or("discovery document has no token_endpoint")?;
+) -> Result<AuthorizationCodeGrant, String> {
+    let super::oidc_provider::ProviderDiscovery {
+        metadata,
+        keys,
+        http,
+    } = discovery;
+    let authorization_endpoint = metadata
+        .authorization_endpoint
+        .ok_or("discovery document has no authorization_endpoint")?;
     let public_url = state
         .public_url
         .as_deref()
         .ok_or("public_url not configured")?;
-    let redirect = RedirectUrl::new(format!(
+    let redirect = format!(
         "{}/api/v1/auth/oidc/{}/callback",
         public_url.trim_end_matches('/'),
-        provider.name
-    ))
-    .map_err(|e| e.to_string())?;
-    let auth_type = match provider.token_endpoint_auth_method {
-        crate::config::TokenEndpointAuthMethod::ClientSecretBasic => {
-            openidconnect::AuthType::BasicAuth
-        }
-        crate::config::TokenEndpointAuthMethod::ClientSecretPost => {
-            openidconnect::AuthType::RequestBody
-        }
+        provider.name,
+    );
+    let is_basic = matches!(
+        provider.token_endpoint_auth_method,
+        crate::config::TokenEndpointAuthMethod::ClientSecretBasic,
+    );
+    let method = if is_basic {
+        "client_secret_basic"
+    } else {
+        "client_secret_post"
     };
-    let client = openidconnect::core::CoreClient::from_provider_metadata(
-        metadata,
-        ClientId::new(provider.client_id.clone()),
-        Some(ClientSecret::new(provider.client_secret.clone())),
-    )
-    .set_token_uri(token_endpoint)
-    .set_redirect_uri(redirect)
-    .set_auth_type(auth_type);
-    Ok(ProviderClient { client, http })
+    let secret = ClientSecret::builder()
+        .client_secret(ProvidedSecret::new(SecretString::new(
+            &provider.client_secret,
+        )))
+        .prefer_basic_auth(is_basic)
+        .build();
+    let algorithms = metadata
+        .id_token_signing_alg_values_supported
+        .ok_or("discovery document has no ID token signing algorithms")?;
+    AuthorizationCodeGrant::builder()
+        .authorization_endpoint(authorization_endpoint)
+        .token_endpoint(metadata.token_endpoint)
+        .token_endpoint_auth_methods_supported(vec![method.to_string()])
+        .issuer(metadata.issuer)
+        .client_id(provider.client_id.clone())
+        .client_auth(secret)
+        .redirect_uri(redirect)
+        .http_client(http)
+        .oidc(true)
+        .allowed_id_token_signed_response_algs(
+            algorithms.into_iter().filter(|alg| alg != "none").collect(),
+        )
+        .jws_verifier_platform(Arc::new(huskarl_crypto_native::NativeVerifierPlatform))
+        .jws_verifier_factory(ProviderVerifier {
+            rules: state.provider_rules(),
+            provider: provider.clone(),
+            keys: keys.keys,
+        })
+        .build()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The shared failure shape of the start and callback handlers: the provider
@@ -110,24 +214,12 @@ fn provider_unavailable(error: &str) -> ResponseRejection {
 async fn discover_client_or_bad_gateway(
     state: &AppState,
     provider: &OidcProviderConfig,
-) -> ResponseResult<ProviderClient> {
-    super::oidc_provider::discover(state.provider_rules(), provider)
+) -> ResponseResult<AuthorizationCodeGrant> {
+    let discovery = super::oidc_provider::discover(state.provider_rules(), provider)
         .await
-        .and_then(|discovery| client_from_discovery(state, provider, discovery))
-        .map_err(|error| provider_unavailable(&error))
-}
-
-/// The client rebuilt from the provider's keys fetched again, after a token
-/// failed signature verification against the cached ones (the provider
-/// rotated its keys). Throttled and single-flight in
-/// [`super::oidc_provider::refresh`].
-async fn refreshed_client_or_bad_gateway(
-    state: &AppState,
-    provider: &OidcProviderConfig,
-) -> ResponseResult<ProviderClient> {
-    super::oidc_provider::refresh(state.provider_rules(), provider)
+        .map_err(|error| provider_unavailable(&error))?;
+    client_from_discovery(state, provider, discovery)
         .await
-        .and_then(|discovery| client_from_discovery(state, provider, discovery))
         .map_err(|error| provider_unavailable(&error))
 }
 
@@ -230,9 +322,7 @@ struct OidcFlow {
     provider: String,
     /// The OAuth `state` the provider echoes back; the callback admits only a
     /// response whose `state` equals it.
-    state: String,
-    pkce_verifier: String,
-    nonce: String,
+    pending: PendingState,
     /// Seconds since the Unix epoch after which the flow is refused.
     expires_at: u64,
     /// What the callback does with the identity the provider returns.
@@ -351,7 +441,7 @@ impl OidcFlow {
             .and_then(|json| serde_json::from_str(&json).ok())
             .ok_or(FlowRefusal::Unbound)?;
         if aws_lc_rs::constant_time::verify_slices_are_equal(
-            flow.state.as_bytes(),
+            flow.pending.state.as_bytes(),
             returned_state.as_bytes(),
         )
         .is_err()
@@ -454,7 +544,6 @@ async fn authorization_request(
     provider_name: &str,
     purpose: FlowPurpose,
 ) -> ResponseResult<AuthorizationRequest> {
-    use openidconnect::{CsrfToken, Nonce, PkceCodeChallenge, Scope};
     let Some(provider) = state
         .oidc_providers
         .iter()
@@ -463,37 +552,25 @@ async fn authorization_request(
     else {
         return Err(problem(StatusCode::NOT_FOUND, "Unknown OIDC provider", None).into());
     };
-    let client = discover_client_or_bad_gateway(state, &provider)
-        .await?
-        .client;
-    let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-    let mut request = client
-        .authorize_url(
-            openidconnect::core::CoreAuthenticationFlow::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        )
-        .set_pkce_challenge(pkce_challenge);
-    // `openid` is implied by the flow; add the provider's other scopes
-    // (defaulting to profile + email).
-    for scope in requested_scopes(&provider) {
-        request = request.add_scope(Scope::new(scope));
-    }
-    match purpose {
-        FlowPurpose::SilentSignIn => request = request.add_extra_param("prompt", "none"),
+    let client = discover_client_or_bad_gateway(state, &provider).await?;
+    let mut scopes = vec!["openid".to_string()];
+    scopes.extend(requested_scopes(&provider));
+    let input = StartInput::builder().scope(scopes);
+    let input = match purpose {
+        FlowPurpose::SilentSignIn => input.prompt(Prompt::None).build(),
         FlowPurpose::Reauthenticate(_) => {
-            request = request
-                .add_extra_param("prompt", "login")
-                .add_extra_param("max_age", "0");
+            input.prompt(Prompt::Login).max_age(Duration::ZERO).build()
         }
-        FlowPurpose::SignIn | FlowPurpose::Link(_) => {}
-    }
-    let (auth_url, csrf, nonce) = request.url();
+        FlowPurpose::SignIn | FlowPurpose::Link(_) => input.build(),
+    };
+    let started = client
+        .start(input)
+        .await
+        .map_err(|error| provider_unavailable(&error.to_string()))?;
+    let auth_url = started.authorization_url;
     let flow = OidcFlow {
         provider: provider.name.clone(),
-        state: csrf.secret().clone(),
-        pkce_verifier: pkce_verifier.secret().clone(),
-        nonce: nonce.secret().clone(),
+        pending: started.pending_state,
         expires_at: unix_now() + OIDC_FLOW_TTL.as_secs(),
         purpose,
     };
@@ -630,7 +707,16 @@ pub(super) async fn oidc_callback(
     };
     spending_flow(
         &state,
-        complete_flow(&state, &provider, flow, code, &headers).await,
+        complete_flow(
+            &state,
+            &provider,
+            flow,
+            code,
+            returned_state,
+            query.issuer,
+            &headers,
+        )
+        .await,
     )
 }
 
@@ -641,9 +727,10 @@ async fn complete_flow(
     provider: &OidcProviderConfig,
     flow: OidcFlow,
     code: String,
+    returned_state: String,
+    issuer: Option<String>,
     headers: &axum::http::HeaderMap,
 ) -> Response {
-    use openidconnect::{AuthorizationCode, Nonce, PkceCodeVerifier, TokenResponse};
     let Some(pool) = state.pool().cloned() else {
         return problem(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -653,7 +740,7 @@ async fn complete_flow(
     };
     // Answered once, by whichever process gets here first: a kept copy of the
     // cookie never makes this server present its client secret again.
-    match crate::db::spend_oidc_flow(&pool, &flow.state, flow.expires_at).await {
+    match crate::db::spend_oidc_flow(&pool, &flow.pending.state, flow.expires_at).await {
         Ok(true) => {}
         Ok(false) => return FlowRefusal::Spent.response(),
         Err(error) => {
@@ -665,53 +752,40 @@ async fn complete_flow(
             );
         }
     }
-    let ProviderClient { client, http } =
-        match discover_client_or_bad_gateway(state, provider).await {
-            Ok(provider_client) => provider_client,
-            Err(resp) => return resp.into(),
-        };
-    let token_response = match client
-        .exchange_code(AuthorizationCode::new(code))
-        .set_pkce_verifier(PkceCodeVerifier::new(flow.pkce_verifier))
-        .request_async(&http)
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("oidc: code exchange failed: {e}");
-            return problem(StatusCode::UNAUTHORIZED, "Code exchange failed", None);
+    let client = match discover_client_or_bad_gateway(state, provider).await {
+        Ok(client) => client,
+        Err(resp) => return resp.into(),
+    };
+    let input = CompleteInput::builder()
+        .code(code)
+        .state(returned_state)
+        .maybe_iss(issuer)
+        .build();
+    let completed = match client.complete(&flow.pending, input).await {
+        Ok(completed) => completed,
+        Err(error) => {
+            eprintln!("oidc: code exchange or token validation failed: {error}");
+            return problem(StatusCode::UNAUTHORIZED, "OIDC sign-in failed", None);
         }
     };
-    let Some(id_token) = token_response.id_token() else {
+    let (Some(verified), Some(id_token)) =
+        (completed.id_token, completed.token_response.id_token())
+    else {
         return problem(StatusCode::UNAUTHORIZED, "Provider sent no ID token", None);
     };
-    let nonce = Nonce::new(flow.nonce);
-    let verified = match id_token.claims(&client.id_token_verifier(), &nonce) {
-        // Signed by a key the cached set does not hold: the provider may have
-        // rotated its keys since they were fetched. Fetch them again (at most
-        // once per interval, one fetch at a time) and verify once more.
-        Err(openidconnect::ClaimsVerificationError::SignatureVerification(_)) => {
-            match refreshed_client_or_bad_gateway(state, provider).await {
-                Ok(refreshed) => id_token.claims(&refreshed.client.id_token_verifier(), &nonce),
-                Err(resp) => return resp.into(),
-            }
-        }
-        verified => verified,
+    let (Some(issuer), Some(subject)) = (verified.iss.as_deref(), verified.sub.as_deref()) else {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "ID token has no issuer or subject",
+            None,
+        );
     };
-    let claims = match verified {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("oidc: id token rejected: {e}");
-            return problem(StatusCode::UNAUTHORIZED, "ID token validation failed", None);
-        }
-    };
-    let issuer = claims.issuer().as_str();
-    let subject = claims.subject().as_str();
-    let email = claims.email().map(|value| value.as_str().to_string());
+    let claims = &verified.claims;
+    let email = claims.profile.email.clone();
     if !email_domain_admitted(
         provider,
         email.as_deref(),
-        claims.email_verified() == Some(true),
+        claims.profile.email_verified == Some(true),
     ) {
         return problem(
             StatusCode::FORBIDDEN,
@@ -719,21 +793,7 @@ async fn complete_flow(
             Some("A verified email claim in an allowed domain is required."),
         );
     }
-    // The provider's own claims for this session. The token was verified
-    // above, so failing to read it back is a fault worth hearing about rather
-    // than a quiet `None`: without `sid`, a back-channel logout can only match
-    // this session by subject, which revokes more than the provider asked.
-    let token_claims = match jwt_string_claims(&id_token.to_string()) {
-        Ok(claims) => Some(claims),
-        Err(error) => {
-            eprintln!(
-                "oidc: {issuer}: a verified id_token's claims could not be read ({error}); \
-                 this session has no sid and logs out by subject"
-            );
-            None
-        }
-    };
-    let sid = token_claims.as_ref().and_then(|claims| claims.sid.clone());
+    let sid = claims.sid.clone();
     // Link flow: attach this identity to the account that started it,
     // rather than logging in / provisioning a new account.
     if let FlowPurpose::Reauthenticate(bound) = &flow.purpose {
@@ -745,7 +805,7 @@ async fn complete_flow(
             ProvenIdentity {
                 issuer,
                 subject,
-                authenticated_at: claims.auth_time().map(|at| at.timestamp()),
+                authenticated_at: claims.auth_time.and_then(|at| i64::try_from(at).ok()),
             },
         )
         .await;
@@ -808,24 +868,22 @@ async fn complete_flow(
         Some(account) => account,
         None => match provisioned_account_name(
             provider,
-            claims
-                .preferred_username()
-                .map(|value| value.as_str().to_string())
-                .as_deref(),
+            claims.profile.preferred_username.as_deref(),
             email.as_deref(),
-            claims.email_verified() == Some(true),
+            claims.profile.email_verified == Some(true),
         ) {
             Ok(name) => name,
             Err(refusal) => return refusal.response(),
         },
     };
     // Only stored roles reach the database.
-    let role = token_claims
-        .as_ref()
-        .and_then(|claims| claims.role.as_deref())
+    let role = claims
+        .extra
+        .get("role")
+        .and_then(serde_json::Value::as_str)
         .and_then(Role::from_claim);
     let verified_shauth_identity =
-        email.is_some() && claims.email_verified() == Some(true) && role.is_some();
+        email.is_some() && claims.profile.email_verified == Some(true) && role.is_some();
     if flow.provider == "shauth" && !verified_shauth_identity {
         return problem(
             StatusCode::UNAUTHORIZED,
@@ -848,7 +906,7 @@ async fn complete_flow(
         };
     // Record the id token + provider so logout can end the provider's SSO
     // session (RP-initiated logout), not just the local e6irc session.
-    let id_token_raw = id_token.to_string();
+    let id_token_raw = id_token.token().to_string();
     let user_agent = session_user_agent(headers);
     let token = match crate::db::create_web_session_with_identity(
         &pool,
@@ -1146,7 +1204,7 @@ impl<'de> Deserialize<'de> for ClaimPresence {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct LogoutTokenHeader {
-    pub(super) alg: openidconnect::core::CoreJwsSigningAlgorithm,
+    pub(super) alg: String,
     #[serde(default)]
     pub(super) kid: Option<String>,
     #[serde(default)]
@@ -1157,10 +1215,6 @@ pub(super) struct LogoutTokenHeader {
 struct JwtStringClaims {
     #[serde(default)]
     iss: Option<String>,
-    #[serde(default)]
-    sid: Option<String>,
-    #[serde(default)]
-    role: Option<String>,
 }
 
 pub(super) fn base64url_decode(segment: &str) -> Result<Vec<u8>, String> {
@@ -1219,15 +1273,13 @@ impl From<&str> for LogoutTokenRejection {
     }
 }
 
-pub(super) fn verify_logout_token_with_metadata(
+pub(super) async fn verify_logout_token_with_metadata(
     raw: &str,
     provider: &OidcProviderConfig,
-    supported_algorithms: &[openidconnect::core::CoreJwsSigningAlgorithm],
-    keys: &[openidconnect::core::CoreJsonWebKey],
+    supported_algorithms: &[String],
+    keys: &[PublicJwk],
     now: i64,
 ) -> Result<BackchannelLogoutClaims, LogoutTokenRejection> {
-    use openidconnect::JsonWebKey;
-
     let segments: Vec<&str> = raw.split('.').collect();
     if segments.len() != 3 {
         return Err("logout token must have three segments".into());
@@ -1245,20 +1297,11 @@ pub(super) fn verify_logout_token_with_metadata(
     }
     let signature = base64url_decode(segments[2])?;
     let signing_input = format!("{}.{}", segments[0], segments[1]);
-    let valid_keys = keys
-        .iter()
-        .filter(|key| {
-            header
-                .kid
-                .as_deref()
-                .is_none_or(|kid| key.key_id().is_some_and(|key_id| key_id.as_str() == kid))
-        })
-        .filter(|key| {
-            key.verify_signature(&header.alg, signing_input.as_bytes(), &signature)
-                .is_ok()
-        })
-        .count();
-    if valid_keys != 1 {
+    let matching = KeyMatch::builder()
+        .alg(&header.alg)
+        .maybe_kid(header.kid.as_deref())
+        .build();
+    if !verify_provider_signature(keys, signing_input.as_bytes(), &signature, &matching).await {
         return Err(LogoutTokenRejection::Signature);
     }
     let mut claims: BackchannelLogoutClaims =
@@ -1319,24 +1362,26 @@ pub(super) async fn verify_logout_token(
     raw: &str,
     now: i64,
 ) -> Result<BackchannelLogoutClaims, LogoutVerification> {
-    let verify = |discovery: &super::oidc_provider::ProviderDiscovery| {
-        verify_logout_token_with_metadata(
-            raw,
-            provider,
-            discovery.metadata.id_token_signing_alg_values_supported(),
-            discovery.metadata.jwks().keys(),
-            now,
-        )
+    let verify = async |discovery: &super::oidc_provider::ProviderDiscovery| {
+        let algorithms = discovery
+            .metadata
+            .id_token_signing_alg_values_supported
+            .as_deref()
+            .unwrap_or_default();
+        verify_logout_token_with_metadata(raw, provider, algorithms, &discovery.keys.keys, now)
+            .await
     };
     let discovery = super::oidc_provider::discover(rules, provider)
         .await
         .map_err(LogoutVerification::Unreachable)?;
-    match verify(&discovery) {
+    match verify(&discovery).await {
         Err(LogoutTokenRejection::Signature) => {
             let refreshed = super::oidc_provider::refresh(rules, provider)
                 .await
                 .map_err(LogoutVerification::Unreachable)?;
-            verify(&refreshed).map_err(LogoutVerification::Rejected)
+            verify(&refreshed)
+                .await
+                .map_err(LogoutVerification::Rejected)
         }
         verified => verified.map_err(LogoutVerification::Rejected),
     }
@@ -2268,10 +2313,7 @@ pub(super) fn spend_auth_budget(state: &AppState, client: ClientIp) -> Result<()
 
 /// Whether two URLs share an origin (scheme + host + port).
 pub(super) fn same_origin(a: &str, b: &str) -> bool {
-    match (
-        openidconnect::url::Url::parse(a),
-        openidconnect::url::Url::parse(b),
-    ) {
+    match (url::Url::parse(a), url::Url::parse(b)) {
         (Ok(x), Ok(y)) => x.origin() == y.origin(),
         _ => false,
     }
@@ -2404,7 +2446,7 @@ mod domain_policy_tests {
     }
 
     #[test]
-    fn jwt_string_claims_parse_only_string_claims() {
+    fn jwt_issuer_hint_requires_a_string() {
         let payload = e6irc_proto::base64::encode(
             br#"{"iss":"https://identity.example","sid":"session-1","role":"admin"}"#,
         )
@@ -2413,8 +2455,6 @@ mod domain_policy_tests {
         .to_string();
         let claims = jwt_string_claims(&format!("header.{payload}.signature")).expect("claims");
         assert_eq!(claims.iss.as_deref(), Some("https://identity.example"));
-        assert_eq!(claims.sid.as_deref(), Some("session-1"));
-        assert_eq!(claims.role.as_deref(), Some("admin"));
 
         let non_string = e6irc_proto::base64::encode(br#"{"iss":1}"#)
             .replace(['+', '/'], "-")
@@ -2492,9 +2532,12 @@ mod domain_policy_tests {
     fn flow(expires_at: u64) -> OidcFlow {
         OidcFlow {
             provider: "corp".into(),
-            state: "returned-state".into(),
-            pkce_verifier: "verifier".into(),
-            nonce: "nonce".into(),
+            pending: serde_json::from_value(serde_json::json!({
+                "redirect_uri": "https://irc.example/callback",
+                "state": "returned-state", "pkce_verifier": "verifier",
+                "nonce": "nonce", "openid_requested": true,
+            }))
+            .expect("pending state"),
             expires_at,
             purpose: FlowPurpose::Link(BoundSession::new("alice".into(), "session-token")),
         }
@@ -2517,8 +2560,8 @@ mod domain_policy_tests {
 
         let opened = OidcFlow::open(&key, Some(&sealed), "corp", "returned-state", 999)
             .expect("the browser's own flow");
-        assert_eq!(opened.pkce_verifier, "verifier");
-        assert_eq!(opened.nonce, "nonce");
+        assert_eq!(opened.pending.pkce_verifier.as_deref(), Some("verifier"));
+        assert_eq!(opened.pending.nonce.as_deref(), Some("nonce"));
         assert_eq!(
             opened.purpose,
             FlowPurpose::Link(BoundSession::new("alice".into(), "session-token"))

@@ -3485,7 +3485,7 @@ pub(super) async fn logout(
                     None,
                 );
             };
-            let mut url = match openidconnect::url::Url::parse(endpoint) {
+            let mut url = match url::Url::parse(endpoint) {
                 Ok(url) => url,
                 Err(e) => {
                     eprintln!("http: invalid end_session_endpoint {endpoint:?}: {e}");
@@ -3554,7 +3554,7 @@ pub(super) async fn shauth_logout_complete(State(state): State<Arc<AppState>>) -
     else {
         return problem(StatusCode::NOT_FOUND, "Shauth is not configured", None);
     };
-    let Ok(mut issuer) = openidconnect::url::Url::parse(&provider.issuer_url) else {
+    let Ok(mut issuer) = url::Url::parse(&provider.issuer_url) else {
         return problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "Shauth issuer is invalid",

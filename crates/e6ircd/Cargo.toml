@@ -14,12 +14,11 @@ default = []
 embed-web = ["dep:rust-embed"]
 # Matrix bridge: presents a Matrix homeserver as a BNC network. Its HTTP
 # client lives entirely behind this flag (DESIGN §10.5). Off by default.
-matrix = ["dep:reqwest"]
+matrix = []
 # Discord bridge: presents a Discord bot session as a BNC network over the
 # gateway WebSocket + REST API. HTTP/WS deps live behind this flag. Off by
 # default. (DESIGN §10.5)
 discord = [
-    "dep:reqwest",
     "tokio-tungstenite/connect",
     "tokio-tungstenite/rustls-tls-webpki-roots",
     "dep:futures-util",
@@ -27,7 +26,6 @@ discord = [
 # Slack bridge: presents a Slack workspace as a BNC network over Socket
 # Mode (WebSocket) + the Web API. Off by default. (DESIGN §10.5)
 slack = [
-    "dep:reqwest",
     "tokio-tungstenite/connect",
     "tokio-tungstenite/rustls-tls-webpki-roots",
     "dep:futures-util",
@@ -48,14 +46,14 @@ e6irc-edge = { path = "../e6irc-edge" }
 e6irc-link = { path = "../e6irc-link" }
 e6irc-client = { path = "../e6irc-client" }
 # Publish dates verified against crates.io for the 24h cooldown:
-# bytes 1.12.1 (2026-07-08), tokio 1.53.0 (2026-07-17, 34h),
-# rustls 0.23.45 (2026-09-14), tokio-rustls 0.26.4 (2025-09-26),
+# bytes 1.12.1 (2026-07-08), tokio 1.54.1 (2026-10-21),
+# rustls 0.23.46 (2026-10-14), tokio-rustls 0.26.4 (2025-09-26),
 # serde 1.0.228 (2025-09-27), toml 1.1.3 (2026-07-14).
 bytes = { version = "1.12.1", default-features = false }
-# url 2.5.8 is already in the tree through reqwest and openidconnect; named
+# url 2.5.9 is already in the tree through the HTTP client; named
 # here because `egress` judges upstream addresses by what its parser reads.
-url = "2.5.8"
-tokio = { version = "1.53.0", default-features = false, features = [
+url = "2.5.9"
+tokio = { version = "1.54.1", default-features = false, features = [
     "rt-multi-thread",
     "net",
     "io-util",
@@ -129,12 +127,10 @@ tower-http = { version = "0.6.11", default-features = false, features = [
     "limit",
     "timeout",
 ] }
-# openidconnect 4.0.1 (2025-07-06): certified-flow OIDC RP (code+PKCE).
-# reqwest is its HTTP client, rustls-only to keep the single TLS stack.
-openidconnect = { version = "4.0.1", default-features = false, features = [
-    "reqwest",
-    "rustls-tls",
-] }
+# Published 2026-11-17. Use a maintained OIDC relying-party client and its
+# native JWS verifier for both sign-in and back-channel logout.
+huskarl = { version = "=0.11.11", default-features = false }
+huskarl-crypto-native = "=0.11.4"
 
 # aws-lc-rs already in-tree via rustls; used directly for SHA-256 of
 # web session tokens. Version follows the rustls-selected one.
@@ -160,14 +156,8 @@ rcgen = { version = "0.14.8", default-features = false, features = [
 # required ranges. `serde` parses both lists when the configuration is read.
 ipnet = { version = "2.12.0", features = ["serde"] }
 
-# reqwest 0.12.28: HTTP client for the optional bridges (matrix, discord,
-# slack — REST/Web-API calls). Held on
-# the 0.12 line deliberately: openidconnect 4 -> oauth2 5 (both latest)
-# still pull reqwest 0.12, so 0.12.28 is already in the tree; adopting
-# 0.13 would fork the HTTP/TLS stack into two reqwest versions (DESIGN §1).
-# It moves to 0.13 when the oauth2/openidconnect chain does. rustls only
-# (no openssl, per cargo-deny).
-reqwest = { version = "0.12.28", optional = true, default-features = false, features = [
+# One rustls-based HTTP client for the OIDC transport and messaging bridges.
+reqwest = { version = "0.12.28", default-features = false, features = [
     "rustls-tls",
     "json",
 ] }
@@ -204,9 +194,9 @@ futures-util = { version = "0.3", optional = true, default-features = false }
 libc = { version = "0.2.186", default-features = false }
 
 [dev-dependencies]
-# rustls 0.23.45 (2026-09-14) and rustls-pki-types 1.15.0 (2026-06-30): the TLS
+# rustls 0.23.46 (2026-10-14) and rustls-pki-types 1.15.0 (2026-06-30): the TLS
 # end-to-end tests' clients. The server's own TLS is the edge's (e6irc-edge).
-rustls = { version = "0.23.45", default-features = false, features = [
+rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
     "tls12",
     "std",
@@ -219,10 +209,10 @@ rustls-pki-types = { version = "1.15.0", default-features = false, features = [
 # test socket's buffers so a stalled write stalls at once.
 socket2 = "0.6.5"
 # Paused time for the reconnect-schedule tests: minutes of backoff run in no time.
-tokio = { version = "1.53.0", default-features = false, features = [
+tokio = { version = "1.54.1", default-features = false, features = [
     "test-util",
 ] }
-# reqwest 0.12 line matches openidconnect's transitive pick; dev-only,
+# reqwest 0.12 line matches the production HTTP client; dev-only,
 # used to drive the OIDC dance in integration tests.
 reqwest = { version = "0.12.28", default-features = false, features = [
     "rustls-tls",

@@ -2739,7 +2739,7 @@ impl Config {
             match &self.http {
                 Some(h)
                     if h.public_url.as_deref().is_some_and(|value| {
-                        openidconnect::url::Url::parse(value).is_ok_and(|url| {
+                        url::Url::parse(value).is_ok_and(|url| {
                             matches!(url.scheme(), "http" | "https") && url.has_host()
                         })
                     }) => {}
@@ -2811,7 +2811,7 @@ impl Config {
                     ),
                 ] {
                     let Some(value) = value else { continue };
-                    let parsed = openidconnect::url::Url::parse(value).ok();
+                    let parsed = url::Url::parse(value).ok();
                     let valid = parsed.as_ref().is_some_and(|url| {
                         matches!(url.scheme(), "http" | "https") && url.has_host()
                     });
@@ -2856,10 +2856,10 @@ impl Config {
                         "Shauth requires end_session_endpoint for global logout".into(),
                     ));
                 };
-                let issuer = openidconnect::url::Url::parse(&shauth.issuer_url)
-                    .expect("OIDC issuer was validated above");
-                let logout = openidconnect::url::Url::parse(end_session)
-                    .expect("OIDC logout endpoint was validated above");
+                let issuer =
+                    url::Url::parse(&shauth.issuer_url).expect("OIDC issuer was validated above");
+                let logout =
+                    url::Url::parse(end_session).expect("OIDC logout endpoint was validated above");
                 if issuer.origin() != logout.origin() {
                     return Err(ConfigError::Invalid(
                         "Shauth end_session_endpoint must use the configured issuer origin".into(),
@@ -2936,7 +2936,7 @@ impl Config {
             && let Some(scheme) = h
                 .public_url
                 .as_deref()
-                .and_then(|value| openidconnect::url::Url::parse(value).ok())
+                .and_then(|value| url::Url::parse(value).ok())
                 .map(|url| url.scheme().to_owned())
         {
             if h.secure_cookies && scheme != "https" {
@@ -2977,7 +2977,7 @@ impl Config {
         // appended path. Keep a valid scheme, host, and optional deployment path.
         if let Some(h) = &self.http
             && let Some(value) = h.public_url.as_deref()
-            && !openidconnect::url::Url::parse(value).is_ok_and(|url| {
+            && !url::Url::parse(value).is_ok_and(|url| {
                 matches!(url.scheme(), "http" | "https")
                     && url.has_host()
                     && url.username().is_empty()

@@ -834,7 +834,7 @@ both native clients — one parser to fuzz, one behavior everywhere.
 | Web client | **askama + standard forms** for server-rendered management; a small first-party runtime for confirmation/copy/refresh; vanilla-JS live chat bundled by **Vite** | No SPA framework or production package dependency; server-rendered where state is the server's, client-parsed where it is the client's (chat buffers/nick lists). |
 | TUI | **ratatui** + crossterm | Standard, portable. |
 | Passwords | **argon2** (argon2id) | For local passwords and hashed app passwords. |
-| OIDC | **openidconnect** crate | Certified-flow implementation of code+PKCE, discovery, JWKS. |
+| OIDC | **Huskarl** and its native signature verifier | Authorization-code flow with PKCE, discovery, and JSON Web Key verification. |
 | Config | **toml** + serde, `E6IRC_*` env overrides | No config-framework dependency. |
 | Logging | Line-oriented operational messages on stderr | Human-readable process diagnostics; machine consumers use the typed JSON/Prometheus observability surfaces in §16. |
 | Metrics | Fixed-cardinality in-process atomics + bounded histograms | One typed snapshot feeds the console, JSON API, Prometheus exposition, readiness, and PostgreSQL history (§16). |
@@ -862,7 +862,7 @@ both native clients — one parser to fuzz, one behavior everywhere.
   `Cargo.lock` is reviewed in its diff, and `cargo-deny` gates licenses
   (AGPL-compat), banned crates (OpenSSL and native-tls: rustls is the one
   TLS stack), and known advisories (`deny.toml`). Duplicate versions of a
-  crate are a warning in general — sqlx, openidconnect and argon2 pull
+  crate are a warning in general — sqlx, Huskarl and argon2 pull
   differing versions of shared low-level crates — and a failure for the
   network stack that must exist once: tokio, hyper, axum, rustls,
   tokio-rustls, tungstenite, tokio-tungstenite, reqwest and sqlx.
@@ -5296,9 +5296,9 @@ Layers, bottom to top:
    multi-queue schedules record and replay their shard/sequence steps (§7.3).
    A separate all-feature coverage job combines the portable workspace suite
    with the real PostgreSQL database and HTTP lifecycle suites, then rejects
-   line coverage below 80%; the floor is a regression ratchet. Provider/browser
-   jobs supply their environment-dependent acceptance evidence outside that
-   percentage.
+   line coverage below 80%. The coverage tool must support Cargo’s build
+   directory layout so the report includes all instrumented test binaries.
+   Separate provider and browser jobs exercise environment-dependent paths.
 3. **irctest** (progval/irctest) run in CI against `e6ircd` — the same
    suite Solanum/Ergo use.
 4. **Compatibility** (§7.7): the vendored Libera-snapshot ISUPPORT
@@ -6679,3 +6679,31 @@ Each rewrite lands in the phase that makes it true (`PLAN.md`, "Edge tier"):
 - soju (BNC prior art): https://soju.im · ZNC: https://znc.in
 - SASL OAUTHBEARER: RFC 7628 · OAuth device grant: RFC 8628
 - Terminology glossary: [`docs/terminology.md`](docs/terminology.md)
+
+## Runtime security maintenance
+
+The release image uses the supported Debian 13 Distroless C/C++ runtime, pinned
+by its official index digest. The November 2026 update replaced the deprecated
+Debian 12 image after the deployed filesystem scan found OpenSSL
+`3.0.20-1~deb12u2` below the fixed `3.0.22-1~deb12u2`. The replacement index was
+published on November 25, more than 24 hours before selection; registry upload
+time is available from `https://gcr.io/v2/distroless/cc-debian13/tags/list`.
+The build continues to compile on Debian 12 and the runtime's newer glibc must
+pass the complete image and application gates before deployment.
+
+The web console uses Huskarl for OpenID Connect discovery, the
+authorization-code flow with proof key for code exchange, and ID-token
+validation. Its clock library is maintained Jiff. Provider calls keep the
+existing URL, address, DNS, and redirect restrictions and enforce a one MiB
+response limit. The sealed flow cookie carries the library's pending
+authorization state. PostgreSQL continues to reject reused flows across server
+processes. A rotated verification key can trigger one bounded refresh without
+exchanging the authorization code twice. Back-channel logout uses the same
+native JWS verification with issuer, audience, event, expiry, and replay
+checks owned by the application.
+
+Both Rust locks resolve crypto-bigint 0.7.11 and ctutils 0.4.8 for
+constant-time arithmetic advisories, rustls 0.23.46 for TLS advisories,
+rustls-webpki 0.103.17 and webpki-roots 1.0.12 for distrusted certificate
+intermediates, and url 2.5.9 for recursive blob-origin parsing. The normal
+test lock also uses cookie 0.18.3 for fork-safe private-cookie nonces.

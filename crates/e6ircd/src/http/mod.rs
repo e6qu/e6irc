@@ -4637,36 +4637,37 @@ mod request_admission_tests {
 #[cfg(test)]
 mod logout_tests {
     use super::*;
-    use openidconnect::core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
-    use openidconnect::{JsonWebKeyId, PrivateSigningKey};
+    use huskarl::core::{crypto::signer::JwsSignerSelector, jwk::PublicJwk};
+    use huskarl_crypto_native::asymmetric::signer::{AsymmetricAlgorithm, PrivateKey, pkcs8_pem};
 
-    const TEST_RSA_KEY: &str = r#"-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEAvKIZ7REtlhJ+LVEBmTVqJ2wlJ1e+l0KGylITuLiHF185w4Bm
-ulmkCtBoH6W7NqbXt3sgM6lKV1B50Za8JSz+m6cgMhO3fUmlxrhbVKh4s3N3oDz6
-ERlRH6gDIfpLg4Tzow5gMNt2hFmFpWvntlEcqFX91BR6ZAV7zXV42V3pNtQhkBCA
-7yKIOJFVd69gGwfQGXRTdUl8F8wX6JRrIrEfMpSz0bovUVlPCy6zqzU8v2mnEF5j
-7PK/56b/CSci5ZQJD4e2XkAAR1DQJ/LX6kiKf4jT2l84VNsFp+0bxTt87IcGp/7m
-Xq/MIFBqe1ww1Sso4lYWNS4TpBpH6aEv8kj6VQIDAQABAoIBABNy/kvWddYPpZFc
-FRdcLcwPRzxpfGYBrr6tHEnzQsCK6byJ4G2t4O9ZgibjMmyl4r+REyaoeZkLm+fb
-jB4kJ8NaRcRMCqMBJTXaW9ZcgYd1LBwqNVlufBIQw3PtJ/yRSIKjMJFRC4UFavV9
-rPg8IEGODjwf+WeXNibeyh1VZL6pjtCW+SA5eo8HViYyu3qCwYycEXkb/BxGVhNe
-lZgHkyMQItzZdVppWJCEtnOUmapsyzXta9cSlw/TduPDlSdaBYXrFS/Lrf5EKlXB
-wechrH4KsZ/31wKw0fBtwt6XhQ6WBEH1pXUmgAaea5icacAAAQ1E0FCbuF4h2Vfd
-7hq5HFkCgYEA4YsgmuBNjx/Waws2qfdjyUB6LDmyMobdV+Se+ZHr8ppY428VNHdG
-tLOFzA3hblx94wJoS8RWnugqGkwy1kj+eKbPApm19vtefTR8L5pnenphCt/FJKHt
-ZIFaPh26+8fNeraks951l03hbNsh9e5+wRRPc/dTSMNXuvtkiUsfEE0CgYEA1hsD
-ZsGNMr0b0cTCEc2EycDUkWZAV4bICXoDN16Vt3UwXbKi7SlIfG/qLqD4y+nXXnT3
-XORkBAm014HrsWX5ulmtUr0g09okjlbN96hKeTqOm9eMxUQQQtq4SP+Kvy0weW1h
-/F7e+0Km006Qw+W55m9w6HvaPnsbDSUfTOzr1ikCgYEAqCIF6U6ioroyJlQSqPux
-2HoHWWadT4s3/+h/Fj7QbGbhMpJBdX4hKF3XtPj3/0RV19+YjjrL8+PQVxBMqW96
-u8hl82NQwdA7bQyuMvJgh24pX2jW1usbQ9wlwL57AGy+4ea7uxZwBJ3bGUH1/BaR
-SS/x1todrNVqVgpHtQ1aF9UCgYBSaJlZjrwTQHiZt/resVUf9qmawVmYltcd1qmw
-QSatM10HY3+UeyRcSRNBGVJJ4lq0D586UOoyJ65EmMwoPtDtKiEtTIB7KmaRptWm
-Mk9f8+r6DvAu6XC82sS9zCYSSYlz42copTd8TH47rOzJif2QtWonAazSCb4yxAwV
-JsfraQKBgFoNm/o5GId1sqDOqGofHzsv4ESXfxFN/fPfFeaetTDWDdxy6VZOJJGY
-MwLJVyUtP7cOpP2iOixMg3DXCB8r2cs+ueh39qeHuPqaKh35teG07+RniASGsgNH
-ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
------END RSA PRIVATE KEY-----"#;
+    const TEST_RSA_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC8ohntES2WEn4t
+UQGZNWonbCUnV76XQobKUhO4uIcXXznDgGa6WaQK0Ggfpbs2pte3eyAzqUpXUHnR
+lrwlLP6bpyAyE7d9SaXGuFtUqHizc3egPPoRGVEfqAMh+kuDhPOjDmAw23aEWYWl
+a+e2URyoVf3UFHpkBXvNdXjZXek21CGQEIDvIog4kVV3r2AbB9AZdFN1SXwXzBfo
+lGsisR8ylLPRui9RWU8LLrOrNTy/aacQXmPs8r/npv8JJyLllAkPh7ZeQABHUNAn
+8tfqSIp/iNPaXzhU2wWn7RvFO3zshwan/uZer8wgUGp7XDDVKyjiVhY1LhOkGkfp
+oS/ySPpVAgMBAAECggEAE3L+S9Z11g+lkVwVF1wtzA9HPGl8ZgGuvq0cSfNCwIrp
+vIngba3g71mCJuMybKXiv5ETJqh5mQub59uMHiQnw1pFxEwKowElNdpb1lyBh3Us
+HCo1WW58EhDDc+0n/JFIgqMwkVELhQVq9X2s+DwgQY4OPB/5Z5c2Jt7KHVVkvqmO
+0Jb5IDl6jwdWJjK7eoLBjJwReRv8HEZWE16VmAeTIxAi3Nl1WmlYkIS2c5SZqmzL
+Ne1r1xKXD9N248OVJ1oFhesVL8ut/kQqVcHB5yGsfgqxn/fXArDR8G3C3peFDpYE
+QfWldSaABp5rmJxpwAABDUTQUJu4XiHZV93uGrkcWQKBgQDhiyCa4E2PH9ZrCzap
+92PJQHosObIyht1X5J75kevymljjbxU0d0a0s4XMDeFuXH3jAmhLxFae6CoaTDLW
+SP54ps8CmbX2+159NHwvmmd6emEK38Ukoe1kgVo+Hbr7x816tqSz3nWXTeFs2yH1
+7n7BFE9z91NIw1e6+2SJSx8QTQKBgQDWGwNmwY0yvRvRxMIRzYTJwNSRZkBXhsgJ
+egM3XpW3dTBdsqLtKUh8b+ouoPjL6ddedPdc5GQECbTXgeuxZfm6Wa1SvSDT2iSO
+Vs33qEp5Oo6b14zFRBBC2rhI/4q/LTB5bWH8Xt77QqbTTpDD5bnmb3Doe9o+exsN
+JR9M7OvWKQKBgQCoIgXpTqKiujImVBKo+7HYegdZZp1Pizf/6H8WPtBsZuEykkF1
+fiEoXde0+Pf/RFXX35iOOsvz49BXEEypb3q7yGXzY1DB0DttDK4y8mCHbilfaNbW
+6xtD3CXAvnsAbL7h5ru7FnAEndsZQfX8FpFJL/HW2h2s1WpWCke1DVoX1QKBgFJo
+mVmOvBNAeJm3+t6xVR/2qZrBWZiW1x3WqbBBJq0zXQdjf5R7JFxJE0EZUkniWrQP
+nzpQ6jInrkSYzCg+0O0qIS1MgHsqZpGm1aYyT1/z6voO8C7pcLzaxL3MJhJJiXPj
+ZyilN3xMfjus7MmJ/ZC1aicBrNIJvjLEDBUmx+tpAoGAWg2b+jkYh3WyoM6oah8f
+Oy/gRJd/EU39898V5p61MNYN3HLpVk4kkZgzAslXJS0/tw6k/aI6LEyDcNcIHyvZ
+yz656Hf2p4e4+poqHfm14bTv5GeIBIayA0cQtdxJD4g6GtIA0s+sdxe97oZ+aknH
+WbwDtaFzRF9uyOgECY24Au8=
+-----END PRIVATE KEY-----"#;
 
     fn base64url(data: &[u8]) -> String {
         e6irc_proto::base64::encode(data)
@@ -4676,16 +4677,14 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             .to_string()
     }
 
-    fn logout_token_with_type(
+    async fn logout_token_with_type(
         payload: serde_json::Value,
         token_type: Option<&str>,
-    ) -> (String, openidconnect::core::CoreJsonWebKey) {
-        let key = CoreRsaPrivateSigningKey::from_pem(
-            TEST_RSA_KEY,
-            Some(JsonWebKeyId::new("logout-key".into())),
-        )
-        .expect("test RSA key");
-        let algorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
+    ) -> (String, PublicJwk) {
+        let jwk = pkcs8_pem(TEST_RSA_KEY, AsymmetricAlgorithm::Rs256, Some("logout-key"))
+            .expect("test RSA key");
+        let public_key = jwk.public_jwk();
+        let key = PrivateKey::from_jwk(jwk).expect("RSA signer");
         let mut header = serde_json::json!({"alg": "RS256", "kid": "logout-key"});
         if let Some(token_type) = token_type {
             header["typ"] = serde_json::Value::String(token_type.into());
@@ -4693,15 +4692,17 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
         let header = base64url(&serde_json::to_vec(&header).expect("header"));
         let payload = base64url(&serde_json::to_vec(&payload).expect("payload"));
         let input = format!("{header}.{payload}");
-        let signature = key.sign(&algorithm, input.as_bytes()).expect("sign");
-        (
-            format!("{input}.{}", base64url(&signature)),
-            key.as_verification_key(),
-        )
+        let signature = key
+            .select_signer()
+            .await
+            .sign(input.as_bytes())
+            .await
+            .expect("sign");
+        (format!("{input}.{}", base64url(&signature)), public_key)
     }
 
-    fn logout_token(payload: serde_json::Value) -> (String, openidconnect::core::CoreJsonWebKey) {
-        logout_token_with_type(payload, Some("logout+jwt"))
+    async fn logout_token(payload: serde_json::Value) -> (String, PublicJwk) {
+        logout_token_with_type(payload, Some("logout+jwt")).await
     }
 
     /// A provider rotates its signing key and at once sends a logout token
@@ -4715,7 +4716,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             egress: crate::egress::InternalUpstreams::Refuse,
             schemes: super::oidc_provider::EndpointSchemes::HttpOrHttps,
         };
-        let key_set = |kid: &str, key: &openidconnect::core::CoreJsonWebKey| {
+        let key_set = |kid: &str, key: &PublicJwk| {
             let mut key = serde_json::to_value(key).expect("key JSON");
             key["kid"] = serde_json::Value::String(kid.into());
             serde_json::json!({ "keys": [key] })
@@ -4736,7 +4737,8 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             "exp": now + 600,
             "jti": "rotated-1",
             "events": { BACKCHANNEL_LOGOUT_EVENT: {} }
-        }));
+        }))
+        .await;
         *keys.lock().expect("keys") = key_set("previous-key", &key);
 
         // Fetched just now: the refresh a failed signature forces is
@@ -4814,8 +4816,8 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
         );
     }
 
-    #[test]
-    fn verifies_signed_backchannel_logout_contract() {
+    #[tokio::test]
+    async fn verifies_signed_backchannel_logout_contract() {
         let now = 1_800_000_000;
         let (raw, key) = logout_token(serde_json::json!({
             "iss": "https://auth.example",
@@ -4826,9 +4828,10 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             "exp": now + 600,
             "jti": "logout-1",
             "events": { BACKCHANNEL_LOGOUT_EVENT: {} }
-        }));
+        }))
+        .await;
         let provider = logout_test_provider();
-        let algorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
+        let algorithm = "RS256".to_string();
         let claims = verify_logout_token_with_metadata(
             &raw,
             &provider,
@@ -4836,6 +4839,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             std::slice::from_ref(&key),
             now,
         )
+        .await
         .expect("valid logout token");
         assert_eq!(claims.sid.as_deref(), Some("session-1"));
 
@@ -4850,7 +4854,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
         });
         for token_type in [None, Some("JWT")] {
             let (provider_token, provider_key) =
-                logout_token_with_type(payload.clone(), token_type);
+                logout_token_with_type(payload.clone(), token_type).await;
             verify_logout_token_with_metadata(
                 &provider_token,
                 &provider,
@@ -4858,9 +4862,10 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
                 std::slice::from_ref(&provider_key),
                 now,
             )
+            .await
             .expect("standard provider logout token type");
         }
-        let (wrong_type, wrong_type_key) = logout_token_with_type(payload, Some("at+jwt"));
+        let (wrong_type, wrong_type_key) = logout_token_with_type(payload, Some("at+jwt")).await;
         assert!(
             verify_logout_token_with_metadata(
                 &wrong_type,
@@ -4869,6 +4874,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
                 std::slice::from_ref(&wrong_type_key),
                 now,
             )
+            .await
             .is_err(),
             "a token explicitly typed for another protocol must be rejected"
         );
@@ -4884,17 +4890,18 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
                 std::slice::from_ref(&key),
                 now,
             )
+            .await
             .is_err()
         );
     }
 
-    #[test]
-    fn backchannel_logout_normalizes_and_validates_claims() {
+    #[tokio::test]
+    async fn backchannel_logout_normalizes_and_validates_claims() {
         let now = 1_800_000_000;
         let provider = logout_test_provider();
-        let algorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
-        let verify = |payload: serde_json::Value| {
-            let (raw, key) = logout_token(payload);
+        let algorithm = "RS256".to_string();
+        let verify = async |payload: serde_json::Value| {
+            let (raw, key) = logout_token(payload).await;
             verify_logout_token_with_metadata(
                 &raw,
                 &provider,
@@ -4902,6 +4909,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
                 std::slice::from_ref(&key),
                 now,
             )
+            .await
         };
         let base = |extra: serde_json::Value| {
             let mut v = serde_json::json!({
@@ -4918,11 +4926,15 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
 
         // A1: an empty-string sub is dropped to None so revocation is not
         // over-constrained (Some("") would silently match no session).
-        let claims = verify(base(serde_json::json!({"sub": ""}))).expect("empty sub ok with a sid");
+        let claims = verify(base(serde_json::json!({"sub": ""})))
+            .await
+            .expect("empty sub ok with a sid");
         assert_eq!(claims.sub, None, "empty sub must normalize to None");
         assert_eq!(claims.sid.as_deref(), Some("session-1"));
         // A real value is passed through verbatim (must match what login stored).
-        let claims = verify(base(serde_json::json!({"sub": "subject-1"}))).expect("ok");
+        let claims = verify(base(serde_json::json!({"sub": "subject-1"})))
+            .await
+            .expect("ok");
         assert_eq!(claims.sub.as_deref(), Some("subject-1"));
 
         // A2: the backchannel-logout event MAY carry data — a non-empty object
@@ -4931,6 +4943,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             verify(base(
                 serde_json::json!({"events": { BACKCHANNEL_LOGOUT_EVENT: { "reason": "admin" } }})
             ))
+            .await
             .is_ok(),
             "non-empty event object must be accepted"
         );
@@ -4938,11 +4951,14 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             verify(base(serde_json::json!({
                 "events": { BACKCHANNEL_LOGOUT_EVENT: "not an object" }
             })))
+            .await
             .is_err(),
             "event data must be an object"
         );
         assert!(
-            verify(base(serde_json::json!({"nonce": null}))).is_err(),
+            verify(base(serde_json::json!({"nonce": null})))
+                .await
+                .is_err(),
             "a present nonce is forbidden, including null"
         );
         let mut missing_expiry = base(serde_json::json!({}));
@@ -4951,7 +4967,7 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             .expect("logout-token object")
             .remove("exp");
         assert!(
-            verify(missing_expiry).is_err(),
+            verify(missing_expiry).await.is_err(),
             "a logout token without its required expiry must be rejected"
         );
         assert!(
@@ -4959,17 +4975,22 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
                 "iat": now + 60,
                 "exp": now + 1,
             })))
+            .await
             .is_err(),
             "a token cannot expire before it is issued"
         );
 
         // A7: a present azp must name this client.
         assert!(
-            verify(base(serde_json::json!({"azp": "someone-else"}))).is_err(),
+            verify(base(serde_json::json!({"azp": "someone-else"})))
+                .await
+                .is_err(),
             "mismatched azp must be rejected"
         );
         assert!(
-            verify(base(serde_json::json!({"azp": "e6irc"}))).is_ok(),
+            verify(base(serde_json::json!({"azp": "e6irc"})))
+                .await
+                .is_ok(),
             "matching azp must be accepted"
         );
 
@@ -4979,7 +5000,10 @@ ELXcSQ+IOhrSANLPrHcXve6GfmpJx1m8A7Whc0RfbsjoBAmNuALv
             .as_object_mut()
             .unwrap()
             .insert("sid".into(), serde_json::json!("  "));
-        assert!(verify(no_id).is_err(), "blank sid and sub must be rejected");
+        assert!(
+            verify(no_id).await.is_err(),
+            "blank sid and sub must be rejected"
+        );
     }
 }
 
