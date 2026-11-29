@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Every pinned image is current with Docker Hub, past a 24-hour quarantine.
 
-tools/check-image-pins.py makes every pulled image a Docker Hub copy pinned by
-tag and digest: public.ecr.aws/docker/library/NAME or mirror.gcr.io/REPOSITORY
-for Docker Hub images. A digest that never moves rots,
-so this check compares each pin with Docker Hub, reading Docker Hub's tag API
-and the mirror's manifest:
+Docker Hub copies on mirror.gcr.io use an explicit tag and digest.
+This check compares each pin with Docker Hub's tag API and the mirror's manifest:
 
   ok     the pin is the digest Docker Hub serves for its tag, and the mirror
          serves that digest too;
@@ -15,11 +12,8 @@ and the mirror's manifest:
   DRIFT  that newer digest or release is at least 24 hours old, or the mirror
          serves another digest for the tag than the pin. Fails.
 
-It makes three or four requests per image and spaces its ECR Public requests
-1.1 seconds apart: ECR Public allows one unauthenticated request per second.
-Unlike the other guards it needs the network, so it is not a tools/gate.sh
-step; the `image-freshness` workflow runs it on every pull request, every push
-to main, and daily.
+The networked `image-freshness` workflow runs this check on every pull
+request, every push to main, and daily.
 """
 
 from __future__ import annotations
@@ -38,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WAIT = dt.timedelta(hours=24)
 PIN = re.compile(
-    r"(public\.ecr\.aws/docker/library|mirror\.gcr\.io)/([a-z0-9._/-]+):([A-Za-z0-9._-]+)@(sha256:[0-9a-f]{64})"
+    r"mirror\.gcr\.io/([a-z0-9._/-]+):([A-Za-z0-9._-]+)@(sha256:[0-9a-f]{64})"
 )
 VERSION = re.compile(r"(v?)(\d+(?:\.\d+)*)(-[A-Za-z0-9._-]+)?")
 MANIFEST_TYPES = ", ".join(
@@ -49,7 +43,6 @@ MANIFEST_TYPES = ", ".join(
         "application/vnd.docker.distribution.manifest.v2+json",
     ]
 )
-ECR_SPACING = 1.1
 
 # Not scanned: the guards' contract tests, whose pins are fixtures that are
 # never pulled (an invented digest, a `rust:1.0.0` the release-toolchain test
@@ -61,13 +54,12 @@ def timestamp(value: str) -> dt.datetime:
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def pins(files: list[tuple[str, str]]) -> dict[tuple[str, str, str, str, str], set[str]]:
-    """(registry, path, Docker Hub repository, tag, digest) -> files pinning it."""
-    found: dict[tuple[str, str, str, str, str], set[str]] = {}
+def pins(files: list[tuple[str, str]]) -> dict[tuple[str, str, str], set[str]]:
+    """(Docker Hub repository, tag, digest) -> files pinning it."""
+    found: dict[tuple[str, str, str], set[str]] = {}
     for name, text in files:
-        for registry, path, tag, digest in PIN.findall(text):
-            hub = path if registry == "mirror.gcr.io" and "/" in path else "library/" + path
-            found.setdefault((registry, path, hub, tag, digest), set()).add(name)
+        for pin in PIN.findall(text):
+            found.setdefault(pin, set()).add(name)
     return found
 
 
@@ -121,15 +113,10 @@ def verdict(
 # runners' addresses are also used by other jobs, so honour it a few times and
 # say so, then give up loudly.
 ATTEMPTS = 3
-_last_ecr = 0.0
 
 
 def request(url: str, headers: dict[str, str] | None = None, method: str = "GET"):
-    global _last_ecr
-    ecr = url.startswith("https://public.ecr.aws/")
     for attempt in range(1, ATTEMPTS + 1):
-        if ecr:
-            time.sleep(max(0.0, _last_ecr + ECR_SPACING - time.monotonic()))
         req = urllib.request.Request(url, method=method, headers={"User-Agent": "e6irc-image-freshness", **(headers or {})})
         try:
             with urllib.request.urlopen(req, timeout=20) as response:
@@ -141,24 +128,18 @@ def request(url: str, headers: dict[str, str] | None = None, method: str = "GET"
             wait = int(after) if after.isdigit() else 5 * attempt
             print(f"note: {method} {url} answered 429; retrying in {wait}s", file=sys.stderr)
             time.sleep(wait)
-        finally:
-            if ecr:
-                _last_ecr = time.monotonic()
     raise AssertionError("unreachable")
 
 
-def mirror_digest(registry: str, path: str, tag: str) -> str:
-    headers = {"Accept": MANIFEST_TYPES}
-    if registry == "mirror.gcr.io":
-        reply, _ = request(f"https://mirror.gcr.io/v2/{path}/manifests/{tag}", headers, "HEAD")
-    else:
-        scope = urllib.parse.quote(f"repository:docker/library/{path}:pull", safe="")
-        _, body = request(f"https://public.ecr.aws/token/?scope={scope}&service=public.ecr.aws")
-        headers["Authorization"] = "Bearer " + json.loads(body)["token"]
-        reply, _ = request(f"https://public.ecr.aws/v2/docker/library/{path}/manifests/{tag}", headers, "HEAD")
+def mirror_digest(repository: str, tag: str) -> str:
+    reply, _ = request(
+        f"https://mirror.gcr.io/v2/{repository}/manifests/{tag}",
+        {"Accept": MANIFEST_TYPES},
+        "HEAD",
+    )
     digest = reply["Docker-Content-Digest"]
     if not digest:
-        raise ValueError(f"{registry} returned no digest for {path}:{tag}")
+        raise ValueError(f"mirror.gcr.io returned no digest for {repository}:{tag}")
     return digest
 
 
@@ -203,13 +184,13 @@ def main() -> None:
     if not found:
         sys.exit("image-freshness check: found no pinned image, so it checked nothing")
     failed = 0
-    for (registry, path, hub, tag, digest), where in sorted(found.items()):
-        label = f"{registry}/{path}:{tag} ({', '.join(sorted(where))})"
+    for (repository, tag, digest), where in sorted(found.items()):
+        label = f"mirror.gcr.io/{repository}:{tag} ({', '.join(sorted(where))})"
         try:
-            hub_digest, hub_pushed = hub_tag(hub, tag)
-            state, notes = verdict(
-                digest, hub_digest, hub_pushed, mirror_digest(registry, path, tag), newer_releases(tag, hub_releases(hub, tag)), now
-            )
+            hub_digest, hub_pushed = hub_tag(repository, tag)
+            mirror = mirror_digest(repository, tag)
+            newer = newer_releases(tag, hub_releases(repository, tag))
+            state, notes = verdict(digest, hub_digest, hub_pushed, mirror, newer, now)
         except (OSError, ValueError, KeyError) as error:
             print(f"ERROR  {label}: could not be checked: {error}", file=sys.stderr)
             failed += 1

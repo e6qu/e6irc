@@ -5701,8 +5701,10 @@ Layers, bottom to top:
 - CI builds and tests source on Linux, macOS, and Windows for amd64 and arm64.
   Each `main` commit whose CI run succeeded publishes a **multi-architecture container image**
   (linux/amd64 and linux/arm64) whose runtime base is the distroless
-  `gcr.io/distroless/cc-debian12` — glibc, libgcc and CA certificates, with no
-  shell, package manager or script — pinned by digest like every other base. Each architecture digest has signed build-provenance
+  `gcr.io/distroless/cc-debian13` — glibc, libgcc and CA certificates, with no
+  shell, package manager or script — pinned by digest like every other base.
+  Build tools and the PostgreSQL 18 release test use Docker Hub images from
+  Google's mirror at the original digests. Each architecture digest has signed build-provenance
   and SPDX software-bill-of-materials attestations — the binary is built with
   `cargo auditable`, so the SBOM names its Rust crates and CI requires
   `rustls` in it; generating it downloads syft, so one failed attempt is

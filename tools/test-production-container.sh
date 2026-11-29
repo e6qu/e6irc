@@ -15,9 +15,8 @@ suffix="$$-$(date +%s)"
 network="e6irc-image-test-$suffix"
 database="e6irc-image-test-pg-$suffix"
 server="e6irc-image-test-$suffix"
-# The same digest ci.yml pins its PostgreSQL service to, from Amazon's copy of
-# Docker's official images rather than rate-limited Docker Hub.
-postgres_image="${E6IRC_TEST_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71}"
+# Use the same pinned PostgreSQL image as CI's database services.
+postgres_image="${E6IRC_TEST_POSTGRES_IMAGE:-mirror.gcr.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71}"
 
 if ! docker image inspect "$postgres_image" >/dev/null 2>&1; then
   python3 "$(dirname "$0")/retry-image-registry.py" --timeout 120 docker pull "$postgres_image"

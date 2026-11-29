@@ -16,7 +16,7 @@ GUARD = ROOT / "tools/check-image-pins.py"
 A = "@sha256:" + "a" * 64
 B = "@sha256:" + "b" * 64
 # Docker's official images, off Docker Hub.
-L = "public.ecr.aws/docker/library/"
+L = "mirror.gcr.io/library/"
 
 CLEAN = {
     "Dockerfile": f"""# syntax=mirror.gcr.io/docker/dockerfile:1{A}
@@ -91,6 +91,14 @@ BROKEN = {
     "an unpinned Dockerfile frontend": ("Dockerfile", f"dockerfile:1{A}", "dockerfile:1"),
     "an unpinned BuildKit image": (".github/workflows/ci.yml", f"buildx-stable-1{A}", "buildx-stable-1"),
     "an official image from Docker Hub": ("Dockerfile", f"FROM {L}node:24{A}", f"FROM node:24{A}"),
+    "a pinned base on Amazon's public registry": (
+        "Dockerfile", f"FROM {L}node:24{A}",
+        f"FROM public.ecr.aws/docker/library/node:24{A}",
+    ),
+    "a recovery default on Amazon's public registry": (
+        "tools/recovery.py", f"{L}postgres:18{A}",
+        f"public.ecr.aws/docker/library/postgres:18{A}",
+    ),
     "an official image named on docker.io": (
         ".github/workflows/ci.yml",
         f"image: {L}postgres:18{A}",
