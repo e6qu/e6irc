@@ -345,7 +345,9 @@ jobs:
           if-no-files-found: ignore
 
   visual-regression:
-    runs-on: macos-15
+    # Keep the macOS screenshot baselines on the pool that acquired runners
+    # when GitHub abandoned the visual job waiting for an ARM64 runner.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
