@@ -14,6 +14,8 @@ mod support;
 
 #[path = "support/deadline.rs"]
 mod deadline;
+#[path = "support/membership.rs"]
+mod membership;
 
 type UiSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -113,7 +115,11 @@ async fn bouncer(
 
 /// Open `/ws/ui` with the given request headers and read up to the replay
 /// boundary, so the socket is attached and the driver has joined upstream.
-async fn attach(http: std::net::SocketAddr, headers: &[(&'static str, String)]) -> UiSocket {
+async fn attach(
+    http: std::net::SocketAddr,
+    case: &str,
+    headers: &[(&'static str, String)],
+) -> UiSocket {
     let mut request = format!("ws://{http}/ws/ui?network=up")
         .into_client_request()
         .unwrap();
@@ -122,18 +128,21 @@ async fn attach(http: std::net::SocketAddr, headers: &[(&'static str, String)]) 
     }
     let (mut socket, _) = tokio_tungstenite::connect_async(request)
         .await
-        .expect("ws/ui connect");
+        .unwrap_or_else(|error| panic!("{case}: ws/ui connect: {error}"));
     tokio::time::timeout(deadline::HANG, async {
         loop {
             match socket.next().await {
                 Some(Ok(Tung::Text(text))) if text.contains("\"snapshot\"") => return,
+                Some(Ok(Tung::Close(frame))) => {
+                    panic!("{case}: ws/ui closed before the replay boundary: {frame:?}");
+                }
                 Some(Ok(_)) => {}
-                _ => panic!("ws/ui closed before the replay boundary"),
+                other => panic!("{case}: ws/ui ended before the replay boundary: {other:?}"),
             }
         }
     })
     .await
-    .expect("replay boundary");
+    .unwrap_or_else(|_| panic!("{case}: ws/ui replay boundary timed out"));
     socket
 }
 
@@ -216,7 +225,7 @@ async fn ui_socket_sending_requires_write_authority() {
     .unwrap();
     peer.send_line("JOIN #lobby").await.unwrap();
 
-    let mut read_only = attach(http, &[("authorization", format!("Bearer {reader}"))]).await;
+    let mut read_only = attach(http, "read scope", &[bearer(&reader)]).await;
     for (id, message) in [
         ("read-1", "plain text from a reader"),
         ("read-2", "/raw PRIVMSG #lobby :raw text from a reader"),
@@ -232,10 +241,10 @@ async fn ui_socket_sending_requires_write_authority() {
         );
     }
 
-    let mut read_write = attach(http, &[("authorization", format!("Bearer {writer}"))]).await;
+    let mut read_write = attach(http, "write scope", &[bearer(&writer)]).await;
     let sent = compose(&mut read_write, "write-1", "from a writer").await;
     assert_eq!(sent["t"], "sent", "{sent}");
-    let mut browser = attach(http, &[("cookie", format!("e6irc_session={session}"))]).await;
+    let mut browser = attach(http, "browser session", &[cookie(&session)]).await;
     let sent = compose(&mut browser, "session-1", "from a browser").await;
     assert_eq!(sent["t"], "sent", "{sent}");
 
@@ -283,7 +292,7 @@ async fn the_composer_cannot_end_or_renegotiate_the_upstream_session() {
     .unwrap();
     peer.send_line("JOIN #lobby").await.unwrap();
 
-    let mut browser = attach(http, &[cookie]).await;
+    let mut browser = attach(http, "composer session", &[cookie]).await;
     for (index, message) in [
         "/quit",
         "/quit gone for good",
@@ -456,7 +465,7 @@ async fn assert_revocation_closes(
     bystander: Option<&mut UiSocket>,
     revoke: impl std::future::Future<Output = ()>,
 ) {
-    let mut socket = attach(http, &[credential]).await;
+    let mut socket = attach(http, case, &[credential]).await;
     revoke.await;
     let (code, reason) = closed_with(&mut socket, case).await;
     assert_eq!(code, 1008, "{case}: {reason}");
@@ -509,6 +518,7 @@ async fn every_revocation_path_closes_the_sockets_its_credential_opened() {
         .expect("root administers");
     let up = upstream().await;
     let http = bouncer(url, up, None).await;
+    membership::wait_joined(up, "alicebnc", "#lobby").await;
     let session = || async {
         db::create_web_session(
             &pool,
@@ -545,7 +555,7 @@ async fn every_revocation_path_closes_the_sockets_its_credential_opened() {
         }
     };
     let kept = session().await;
-    let mut bystander = attach(http, &[cookie(&kept)]).await;
+    let mut bystander = attach(http, "initial bystander", &[cookie(&kept)]).await;
 
     let signed_out = session().await;
     assert_revocation_closes(
@@ -705,7 +715,7 @@ async fn every_revocation_path_closes_the_sockets_its_credential_opened() {
         .await
         .expect("start from one session");
     let kept = session().await;
-    let mut bystander = attach(http, &[cookie(&kept)]).await;
+    let mut bystander = attach(http, "replacement bystander", &[cookie(&kept)]).await;
     assert_revocation_closes(
         http,
         "session-cap eviction",
@@ -775,9 +785,14 @@ async fn every_revocation_path_closes_the_sockets_its_credential_opened() {
             .expect("alice");
     })
     .await;
+    // The credential can close before the server processes the database's
+    // account announcement. Observe the old driver leave before waiting for
+    // the replacement to join after reactivation.
+    membership::whois_until(up, "alicebnc", "left", Option::is_none).await;
     db::set_account_suspended(&pool, alice, false, "root", &[])
         .await
         .expect("reactivate");
+    membership::wait_joined(up, "alicebnc", "#lobby").await;
 
     let deleted = token("deleted").await;
     assert_revocation_closes(http, "account deletion", bearer(&deleted), None, async {
