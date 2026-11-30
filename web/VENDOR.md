@@ -15,8 +15,8 @@ Build:
 cd web && pnpm install --frozen-lockfile && pnpm build   # -> web/dist (content-hashed)
 ```
 
-The visual-regression baselines under `test/__snapshots__/` are macOS renders,
-as CI's `visual-regression` job (macos-15) makes them. Fonts rasterize
+The visual-regression baselines under `test/__snapshots__/` are macOS renders.
+CI's `visual-regression` job compares them on `macos-15-intel`. Fonts rasterize
 differently elsewhere, so on any other platform `pnpm test:visual` keeps its
 screenshots in a platform directory (`…/linux/`, ignored by git): a local run
 compares against local renders, and `--update-snapshots` there never

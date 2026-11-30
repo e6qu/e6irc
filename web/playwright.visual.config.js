@@ -3,7 +3,7 @@ import playwrightTest from "playwright/test";
 const { defineConfig, devices } = playwrightTest;
 
 // The committed baselines are macOS renders (CI's visual-regression job runs
-// on macos-15), and font rasterization differs by platform. Elsewhere the
+// on macos-15-intel), and font rasterization differs by platform. Elsewhere the
 // screenshots live under a platform directory of their own (ignored by git):
 // a Linux run compares against Linux renders, and `--update-snapshots` there
 // can never overwrite the baselines CI holds.
